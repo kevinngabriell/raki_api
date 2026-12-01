@@ -218,7 +218,7 @@ function buildWeeklyReportHtml(array $data, string $recipientName): string {
   <!-- Top products -->
   <tr>
     <td style="padding:24px 28px 0;">
-      <div style="font-size:11px;font-weight:700;color:#aaa;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:12px;">Produk Terlaris</div>
+      <div style="font-size:11px;font-weight:700;color:#aaa;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:12px;">Semua Menu Terjual</div>
       <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e8e8e8;border-radius:8px;overflow:hidden;">
         ' . $productGrid . '
       </table>
