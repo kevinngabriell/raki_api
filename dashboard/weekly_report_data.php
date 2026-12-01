@@ -117,7 +117,7 @@ function fetchCashierPerformance($conn, $schema, string $start, string $end, $co
     return $rows;
 }
 
-function fetchTopProducts($conn, $schema, string $start, string $end, $companyParam, bool $isExclude, int $limit = 10): array {
+function fetchTopProducts($conn, $schema, string $start, string $end, $companyParam, bool $isExclude, ?int $limit = null): array {
     $op  = $isExclude ? '!=' : '=';
     $sql = "SELECT
                 m.menu_id,
@@ -130,11 +130,16 @@ function fetchTopProducts($conn, $schema, string $start, string $end, $companyPa
             WHERE t.transaction_date BETWEEN ? AND ?
               AND t.company_id {$op} ?
             GROUP BY td.menu_id, m.menu_name
-            ORDER BY qty_sold DESC
-            LIMIT ?";
+            ORDER BY qty_sold DESC";
 
-    $stmt = $conn->prepare($sql);
-    $stmt->bind_param('sssi', $start, $end, $companyParam, $limit);
+    if ($limit !== null) {
+        $sql .= " LIMIT ?";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('sssi', $start, $end, $companyParam, $limit);
+    } else {
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param('sss', $start, $end, $companyParam);
+    }
     $stmt->execute();
     $result = $stmt->get_result();
 
@@ -174,7 +179,7 @@ function buildWeeklyReportData($conn, $schema, $company_id, $start_date, $end_da
     $prevSummary      = fetchCompanySummary($conn, $schema, $prevStart,  $prevEnd,  $companyParam, $isExclude);
     $paymentBreakdown = fetchPaymentBreakdown($conn, $schema, $start_date, $end_date, $companyParam, $isExclude);
     $cashierPerf      = fetchCashierPerformance($conn, $schema, $start_date, $end_date, $companyParam, $isExclude);
-    $topProducts      = fetchTopProducts($conn, $schema, $start_date, $end_date, $companyParam, $isExclude, 10);
+    $topProducts      = fetchTopProducts($conn, $schema, $start_date, $end_date, $companyParam, $isExclude);
 
     $companies = [];
     foreach ($currentSummary as $cid => $cur) {
