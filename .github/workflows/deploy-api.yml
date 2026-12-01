@@ -16,8 +16,12 @@ concurrency:
   cancel-in-progress: false
 =======
       - main   # ganti kalau branchnya beda
+<<<<<<< HEAD
       - dev
 >>>>>>> cc78379 (ci: add dev branch deploy job targeting server2 runner)
+=======
+      - "dev/release/v*"
+>>>>>>> 76364e7 (ci: trigger dev deploy on dev/release/v* branches instead of literal dev)
 
 jobs:
   deploy-raki-api:
@@ -112,7 +116,7 @@ jobs:
           pm2 save
 
   deploy-raki-api-dev:
-    if: github.ref == 'refs/heads/dev'
+    if: startsWith(github.ref, 'refs/heads/dev/release/v')
     runs-on: [self-hosted, server2]
 
     env:
