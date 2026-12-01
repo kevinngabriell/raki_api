@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - main   # ganti kalau branchnya beda
+      - "dev/release/v*"
 
 jobs:
   deploy-raki-api:
-    runs-on: self-hosted   # boleh pakai label tambahan kalau lu set
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, server1]
 
     env:
       APP_DIR: /home/ubuntu/apps/raki_api
@@ -35,6 +37,38 @@ jobs:
           # Upload foto menu: batas aplikasi 10 MB, PHP harus sedikit lebih besar.
           pm2 delete raki_api || true
           pm2 start php --name raki_api -- \
+            -d upload_max_filesize=12M -d post_max_size=16M \
+            -S 127.0.0.1:8082 -t "$APP_DIR" "$APP_DIR/router.php"
+
+          pm2 save
+
+  deploy-raki-api-dev:
+    if: startsWith(github.ref, 'refs/heads/dev/release/v')
+    runs-on: [self-hosted, server2]
+
+    env:
+      APP_DIR: /home/ubuntu/apps/raki_api-dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync files to server directory
+        run: |
+          mkdir -p "$APP_DIR"
+          rsync -a --delete \
+            --exclude=".git" \
+            --exclude=".github" \
+            --exclude=".env" \
+            ./ "$APP_DIR"/
+
+      - name: Start / Restart Raki API (dev) with PM2
+        run: |
+          cd "$APP_DIR"
+          export NODE_ENV=development
+
+          pm2 delete raki_api-dev || true
+          pm2 start php --name raki_api-dev -- \
             -d upload_max_filesize=12M -d post_max_size=16M \
             -S 127.0.0.1:8082 -t "$APP_DIR" "$APP_DIR/router.php"
 
