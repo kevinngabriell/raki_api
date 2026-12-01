@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main   # ganti kalau branchnya beda
-      - dev
+      - "dev/release/v*"
 
 jobs:
   deploy-raki-api:
@@ -43,7 +43,7 @@ jobs:
           pm2 save
 
   deploy-raki-api-dev:
-    if: github.ref == 'refs/heads/dev'
+    if: startsWith(github.ref, 'refs/heads/dev/release/v')
     runs-on: [self-hosted, server2]
 
     env:
