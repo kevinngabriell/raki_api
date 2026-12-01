@@ -5,6 +5,7 @@ name: Deploy Raki API
 on:
   push:
     branches:
+<<<<<<< HEAD
       - main
 
 permissions:
@@ -13,6 +14,10 @@ permissions:
 concurrency:
   group: deploy-raki-api-production
   cancel-in-progress: false
+=======
+      - main   # ganti kalau branchnya beda
+      - dev
+>>>>>>> cc78379 (ci: add dev branch deploy job targeting server2 runner)
 
 jobs:
   deploy-raki-api:
@@ -56,6 +61,7 @@ jobs:
             php "$t"
           done
 
+<<<<<<< HEAD
       # Gagal bila ada file endpoint yang belum disebut di docs/API_DOCUMENTATION.md (A3-040).
       # Dijalankan di checkout (bukan $APP_DIR): rsync di atas sengaja tidak menyalin docs/ dan *.md ke server,
       # jadi salinan docs di server basi/tidak ada dan membuat semua endpoint tampak "belum didokumentasikan".
@@ -102,3 +108,38 @@ jobs:
           echo "migrations/*.sql        -> HTTP $c3 (harus 404)"
           echo "login.php body kosong   -> HTTP $c4 (harus 422)"
           test "$c1" = "401" && test "$c2" = "404" && test "$c3" = "404" && test "$c4" = "422"
+=======
+          pm2 save
+
+  deploy-raki-api-dev:
+    if: github.ref == 'refs/heads/dev'
+    runs-on: [self-hosted, server2]
+
+    env:
+      APP_DIR: /home/ubuntu/apps/raki_api-dev
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync files to server directory
+        run: |
+          mkdir -p "$APP_DIR"
+          rsync -a --delete \
+            --exclude=".git" \
+            --exclude=".github" \
+            --exclude=".env" \
+            ./ "$APP_DIR"/
+
+      - name: Start / Restart Raki API (dev) with PM2
+        run: |
+          cd "$APP_DIR"
+          export NODE_ENV=development
+
+          pm2 delete raki_api-dev || true
+          pm2 start php --name raki_api-dev -- \
+            -d upload_max_filesize=12M -d post_max_size=16M \
+            -S 127.0.0.1:8082 -t "$APP_DIR" "$APP_DIR/router.php"
+
+          pm2 save
+>>>>>>> cc78379 (ci: add dev branch deploy job targeting server2 runner)
