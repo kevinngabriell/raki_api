@@ -15,7 +15,23 @@ use Firebase\JWT\Key;
 //   PATCH { user_id, action: approve, app_role_id, company_id? }
 //   PATCH { user_id, action: reject, reason? }
 
-function getPendingAccounts($conn, $page, $limit){
+// Which pending sign-ups this reviewer may see. Owner: every sign-up without a company (Mitra
+// sign-ups) plus pending drivers of the companies they can access. Mitra/Franchise: only pending
+// drivers of their own outlet. $companyIds is the reviewer's accessible companies.
+function pendingScopeSql(bool $isOwner, array $companyIds, array &$params): string {
+    if (!$companyIds) {
+        return $isOwner ? 'company_id IS NULL' : '1 = 0';
+    }
+    $marks = implode(', ', array_fill(0, count($companyIds), '?'));
+    foreach ($companyIds as $id) {
+        $params[] = $id;
+    }
+    return $isOwner
+        ? "(company_id IS NULL OR company_id IN ($marks))"
+        : "company_id IN ($marks)";
+}
+
+function getPendingAccounts($conn, $decoded, bool $isOwner, $page, $limit){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $page  = max(1, (int)$page);
     $limit = pageLimit($limit);
@@ -23,17 +39,26 @@ function getPendingAccounts($conn, $page, $limit){
 
     $appId  = ACCOUNT_RAKI_APP_ID;
     $status = ACCOUNT_STATUS_PENDING;
+    $scopeParams = [];
+    $scope = pendingScopeSql($isOwner, accessCompanyIds($conn, $decoded), $scopeParams);
 
-    $stmtCount = $conn->prepare("SELECT COUNT(*) AS total FROM {$coreSchema}.app_user WHERE app_id = ? AND account_status = ?");
-    $stmtCount->bind_param('ss', $appId, $status);
+    $countParams = array_merge([$appId, $status], $scopeParams);
+    $stmtCount = $conn->prepare("SELECT COUNT(*) AS total FROM {$coreSchema}.app_user WHERE app_id = ? AND account_status = ? AND $scope");
+    $stmtCount->bind_param(str_repeat('s', count($countParams)), ...$countParams);
     $stmtCount->execute();
     $total = (int)$stmtCount->get_result()->fetch_assoc()['total'];
 
     // Oldest first: whoever has been waiting longest gets reviewed first.
-    $stmt = $conn->prepare("SELECT user_id, username, first_name AS full_name, phone_number, email, created_at FROM {$coreSchema}.app_user WHERE app_id = ? AND account_status = ? ORDER BY created_at ASC, user_id ASC LIMIT ?, ?");
-    $stmt->bind_param('ssii', $appId, $status, $offset, $limit);
+    $listParams = array_merge([$appId, $status], $scopeParams, [$offset, $limit]);
+    $stmt = $conn->prepare("SELECT user_id, username, first_name AS full_name, phone_number, email, company_id, created_at FROM {$coreSchema}.app_user WHERE app_id = ? AND account_status = ? AND $scope ORDER BY created_at ASC, user_id ASC LIMIT ?, ?");
+    $stmt->bind_param(str_repeat('s', count($listParams) - 2) . 'ii', ...$listParams);
     $stmt->execute();
     $users = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    // Driver = signed up with a company code (company_id set); Mitra/Franchise = none yet.
+    foreach ($users as &$u) {
+        $u['account_type'] = ($u['company_id'] ?? '') !== '' ? 'abang' : 'mitra';
+    }
+    unset($u);
 
     jsonResponse(200, 'Success', [
         'users' => $users,
@@ -46,7 +71,7 @@ function getPendingAccounts($conn, $page, $limit){
     ]);
 }
 
-function reviewPendingAccount($conn, $input, $decoded){
+function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $userId = trim((string)($input['user_id'] ?? ''));
     $action = strtolower(trim((string)($input['action'] ?? '')));
@@ -59,7 +84,7 @@ function reviewPendingAccount($conn, $input, $decoded){
     }
 
     $appId = ACCOUNT_RAKI_APP_ID;
-    $stmtUser = $conn->prepare("SELECT user_id, username, account_status FROM {$coreSchema}.app_user WHERE user_id = ? AND app_id = ? LIMIT 1");
+    $stmtUser = $conn->prepare("SELECT user_id, username, account_status, company_id FROM {$coreSchema}.app_user WHERE user_id = ? AND app_id = ? LIMIT 1");
     $stmtUser->bind_param('ss', $userId, $appId);
     $stmtUser->execute();
     $user = $stmtUser->get_result()->fetch_assoc();
@@ -69,6 +94,14 @@ function reviewPendingAccount($conn, $input, $decoded){
     }
     if (strtolower((string)$user['account_status']) !== ACCOUNT_STATUS_PENDING) {
         jsonResponse(409, 'Akun ini tidak sedang menunggu persetujuan.');
+    }
+
+    // Requested company: set when the sign-up used a company code (driver). Mitra may only review those of their own company.
+    $requestedCompanyId = trim((string)($user['company_id'] ?? ''));
+    $accessIds = accessCompanyIds($conn, $decoded);
+    $isOutletDriver = $requestedCompanyId !== '';
+    if ($isOutletDriver ? !in_array($requestedCompanyId, $accessIds, true) : !$isOwner) {
+        jsonResponse(403, 'Akun ini bukan pendaftar outlet kamu.');
     }
 
     if ($action === 'reject') {
@@ -91,13 +124,22 @@ function reviewPendingAccount($conn, $input, $decoded){
     }
 
     // approve
-    $ownerCompanyId = $decoded->company_id ?? null;
-    if (!$ownerCompanyId) {
-        jsonResponse(400, 'Akun owner tidak terhubung ke perusahaan.');
-    }
-    $companyId = trim((string)($input['company_id'] ?? '')) ?: $ownerCompanyId;
-    if ($companyId !== $ownerCompanyId && !in_array($companyId, accessCompanyIds($conn, $decoded), true)) {
-        jsonResponse(403, 'Hanya bisa menyetujui akun untuk outlet milikmu sendiri.');
+    if ($requestedCompanyId !== '') {
+        // Driver: the outlet is fixed by the company code they used.
+        $givenCompany = trim((string)($input['company_id'] ?? ''));
+        if ($givenCompany !== '' && $givenCompany !== $requestedCompanyId) {
+            jsonResponse(400, 'Driver ini mendaftar dengan kode perusahaan lain.');
+        }
+        $companyId = $requestedCompanyId;
+    } else {
+        $ownerCompanyId = $decoded->company_id ?? null;
+        if (!$ownerCompanyId) {
+            jsonResponse(400, 'Akun owner tidak terhubung ke perusahaan.');
+        }
+        $companyId = trim((string)($input['company_id'] ?? '')) ?: $ownerCompanyId;
+        if ($companyId !== $ownerCompanyId && !in_array($companyId, $accessIds, true)) {
+            jsonResponse(403, 'Hanya bisa menyetujui akun untuk outlet milikmu sendiri.');
+        }
     }
 
     $appRoleId = trim((string)($input['app_role_id'] ?? ''));
@@ -110,6 +152,9 @@ function reviewPendingAccount($conn, $input, $decoded){
     }
     if (!accountIsGrantableRole($roleName)) {
         jsonResponse(403, "Role $roleName tidak bisa diberikan lewat persetujuan akun.");
+    }
+    if ($requestedCompanyId !== '' && $appRoleId !== ACCESS_ROLE_ABANG) {
+        jsonResponse(403, 'Pendaftar kode perusahaan hanya bisa disetujui sebagai Abang.');
     }
 
     $newStatus = ACCOUNT_STATUS_ACTIVE;
@@ -154,14 +199,17 @@ try {
 
     $conn = DB::conn();
 
-    if (accountRoleName($conn, $decoded->role ?? null) !== 'Owner') {
-        jsonResponse(403, 'Hanya Owner yang bisa meninjau pendaftaran akun.');
+    // Owner (Movira team) reviews every sign-up; Mitra/Franchise reviews drivers of its own outlet.
+    $reviewerRole = accountRoleName($conn, $decoded->role ?? null);
+    $isOwner = $reviewerRole === 'Owner';
+    if (!$isOwner && !accountIsMitraRole($reviewerRole)) {
+        jsonResponse(403, 'Hanya Owner atau Mitra yang bisa meninjau pendaftaran akun.');
     }
 
     $method = $_SERVER['REQUEST_METHOD'];
     switch ($method) {
         case 'GET':
-            getPendingAccounts($conn, $_GET['page'] ?? 1, $_GET['limit'] ?? 20);
+            getPendingAccounts($conn, $decoded, $isOwner, $_GET['page'] ?? 1, $_GET['limit'] ?? 20);
             break;
 
         case 'PATCH':
@@ -169,7 +217,7 @@ try {
             if (!is_array($input)) {
                 jsonResponse(400, 'Invalid JSON body');
             }
-            reviewPendingAccount($conn, $input, $decoded);
+            reviewPendingAccount($conn, $input, $decoded, $isOwner);
             break;
 
         default:

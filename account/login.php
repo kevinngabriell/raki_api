@@ -70,7 +70,7 @@ function login($conn, $input){
         jsonResponse(401, 'Invalid credentials');
     }
 
-    $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null);
+    $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null, !empty($row['company_id']));
     if ($blockedMessage !== null) {
         logApiError($conn, [
             'error_level'   => 'warning',
