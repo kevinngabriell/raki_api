@@ -36,7 +36,8 @@ function valid(array $overrides = []): array {
 }
 
 // --- account status ---
-check('pending blocked', accountStatusBlockMessage('pending'), 'Akun kamu masih menunggu persetujuan admin.');
+check('pending Mitra blocked', accountStatusBlockMessage('pending'), 'Akun kamu masih menunggu verifikasi tim Movira.');
+check('pending driver blocked', accountStatusBlockMessage('pending', true), 'Akun kamu masih menunggu persetujuan owner outlet.');
 check('rejected blocked', accountStatusBlockMessage('Rejected'), 'Pendaftaran akun kamu ditolak. Hubungi admin RAKI.');
 check('disabled blocked as nonaktif', accountStatusBlockMessage('disabled'), 'Akun kamu nonaktif. Hubungi admin RAKI.');
 check('nonaktif detected', accountIsNonaktif('Inactive'), true);
@@ -126,6 +127,21 @@ check('legacy NULL status may reset', accountResetBlockReason(null), null);
 check('mask 62 number', accountMaskPhone('6281234567890'), '6281••••••890');
 check('mask short number', accountMaskPhone('62812'), '•••••');
 check('mask ignores + and spaces', accountMaskPhone('+62 812 3456 7890'), '6281••••••890');
+
+// Company codes and driver sign-ups.
+check('code normalizes case, spaces and dashes', accountNormalizeCompanyCode(' kr7-4qx2 '), 'KR74QX2');
+check('code normalize null-safe', accountNormalizeCompanyCode(null), '');
+$generated = accountGenerateCompanyCode();
+check('generated code length', strlen($generated), ACCOUNT_COMPANY_CODE_LENGTH);
+check('generated code uses only the alphabet', preg_match('/^[' . ACCOUNT_COMPANY_CODE_ALPHABET . ']+$/', $generated) === 1, true);
+$base = ['username'=>'a.b','password'=>'RAKI12345x','full_name'=>'A','phone_number'=>'6281234567890','email'=>'a@b.co','app_id'=>ACCOUNT_RAKI_APP_ID];
+check('no account_type = mitra', accountValidateRegistration($base)['data']['account_type'], 'mitra');
+check('abang without code rejected', accountValidateRegistration($base + ['account_type'=>'abang'])['error'], 'Masukkan kode perusahaan dari owner outlet kamu.');
+check('abang code normalized', accountValidateRegistration($base + ['account_type'=>'abang','company_code'=>'kr74-qx2m'])['data']['company_code'], 'KR74QX2M');
+check('unknown account_type rejected', accountValidateRegistration($base + ['account_type'=>'owner'])['error'], 'Jenis akun tidak valid.');
+check('mitra ignores company code', accountValidateRegistration($base + ['account_type'=>'mitra','company_code'=>'XX'])['data']['company_code'], '');
+check('mitra role check', accountIsMitraRole('Franchise'), true);
+check('owner is not mitra role', accountIsMitraRole('Owner'), false);
 
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

@@ -132,6 +132,8 @@ Self-registration. The account is created **pending**, with no role and no compa
 | `phone_number` | string | Yes | Normalized to `62…` (`0812…` / `+62 812…` accepted), 10–15 digits. Unique within RAKI (it's the OTP / password-reset number) |
 | `email` | string | Yes | Valid email, max 100 |
 | `app_id` | string | No | Must be RAKI's app_id (the default) |
+| `account_type` | string | No | `mitra` (default) or `abang`. See [`docs/COMPANY_CODE.md`](COMPANY_CODE.md) |
+| `company_code` | string | Only for `abang` | Company code from the outlet (spaces and dashes ignored). Account waits for that outlet's owner |
 | `app_role_id` | — | — | **Ignored.** The role is granted on approval |
 
 **Responses:**
@@ -148,7 +150,7 @@ Self-registration. The account is created **pending**, with no role and no compa
 
 Owner review of self-registered accounts.
 
-**Auth:** Bearer Token, **Owner** role only (403 otherwise)
+**Auth:** Bearer Token, **Owner** (all sign-ups) or **Mitra/Franchise** (driver sign-ups of its own outlet only; 403 otherwise). See [`docs/COMPANY_CODE.md`](COMPANY_CODE.md).
 
 **GET** `?page=1&limit=20` lists pending sign-ups, oldest first:
 

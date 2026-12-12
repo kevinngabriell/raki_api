@@ -32,7 +32,7 @@ function createOTP($conn, $input)
         jsonResponse(400, 'Phone number is required');
     }
 
-    $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status
+    $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status, company_id
                             FROM {$coreSchema}.app_user
                             WHERE phone_number = ? AND app_id = ?
                             LIMIT 1");
@@ -62,7 +62,7 @@ function createOTP($conn, $input)
     $identifier = $user['phone_e164'] ?: $user['phone_number'];
     $identityId = $user['identity_id'];
 
-    $blockedMessage = accountStatusBlockMessage($user['account_status'] ?? null);
+    $blockedMessage = accountStatusBlockMessage($user['account_status'] ?? null, !empty($user['company_id']));
     if ($blockedMessage !== null) {
         jsonResponse(403, $blockedMessage);
     }
@@ -221,7 +221,7 @@ function validateOTP($conn, $input)
     $stmt->execute();
     $stmt->close();
 
-    $blockedMessage = accountStatusBlockMessage($user['account_status'] ?? null);
+    $blockedMessage = accountStatusBlockMessage($user['account_status'] ?? null, !empty($user['company_id']));
     if ($blockedMessage !== null) {
         jsonResponse(403, $blockedMessage);
     }

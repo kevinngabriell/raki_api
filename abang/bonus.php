@@ -47,7 +47,7 @@ function getBonusWeekPeriods(string $start, string $end): array {
 /**
  * Get all drivers' bonus achievement for a date range.
  */
-function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = null) {
+function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = null, array $companyCode = []) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $start ??= date('Y-m-d', strtotime('monday this week'));
     $end   ??= date('Y-m-d', strtotime('saturday this week'));
@@ -230,6 +230,8 @@ function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = nu
             'start' => $start,
             'end'   => $end,
         ],
+        // Code drivers type when signing up for this outlet (null = not set yet by the Movira team).
+        'company_code'       => $companyCode,
         'total_drivers'      => count($result),
         'drivers_with_bonus' => $driversWithBonus,
         'total_bonus_paid'   => $totalBonusPaid,
@@ -252,7 +254,17 @@ try {
             $end        = $_GET['end']        ?? null;
             $company_id = $_GET['company_id'] ?? $company_id;
             requireCompanyAccess($conn, $decoded, $company_id);
-            getAllDriverBonus($conn, $schema, $company_id, $start, $end);
+            $codeStmt = $conn->prepare("SELECT company_code, company_code_active FROM " . MOVIRA_CORE_SCHEMA . ".app_company WHERE company_id = ? AND app_id = ? LIMIT 1");
+            $codeApp = ACCOUNT_RAKI_APP_ID;
+            $codeStmt->bind_param('ss', $company_id, $codeApp);
+            $codeStmt->execute();
+            $codeRow = $codeStmt->get_result()->fetch_assoc();
+            $codeStmt->close();
+            $companyCode = [
+                'code'      => $codeRow['company_code'] ?? null,
+                'is_active' => isset($codeRow['company_code_active']) && (int)$codeRow['company_code_active'] === 1,
+            ];
+            getAllDriverBonus($conn, $schema, $company_id, $start, $end, $companyCode);
             break;
 
         default:

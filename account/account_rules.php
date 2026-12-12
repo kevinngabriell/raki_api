@@ -21,11 +21,23 @@ const ACCOUNT_GRANTABLE_ROLE_PATTERN = '/\b(mitra|franchise|abang|outlet)\b/i';
 // Roles that may look at other cashiers' sales (Owner, Mitra/Franchise).
 const ACCOUNT_MANAGER_ROLE_PATTERN = '/\b(owner|mitra|franchise)\b/i';
 
+// Driver (Abang) sign-ups carry a company_id from the company code and wait for that outlet's owner.
+// Mitra/Franchise sign-ups have no company yet and wait for the Movira team.
+const ACCOUNT_TYPE_MITRA = 'mitra';
+const ACCOUNT_TYPE_ABANG = 'abang';
+
+// Characters for company codes: no 0/O/1/I/L so codes can be read out loud.
+const ACCOUNT_COMPANY_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const ACCOUNT_COMPANY_CODE_LENGTH = 8;
+
 // Message shown on the login page as-is, or null when the account may log in.
-function accountStatusBlockMessage($status): ?string {
+// $driverSignup: the account has a company_id from a company code (Abang sign-up).
+function accountStatusBlockMessage($status, bool $driverSignup = false): ?string {
     switch (strtolower(trim((string)$status))) {
         case ACCOUNT_STATUS_PENDING:
-            return 'Akun kamu masih menunggu persetujuan admin.';
+            return $driverSignup
+                ? 'Akun kamu masih menunggu persetujuan owner outlet.'
+                : 'Akun kamu masih menunggu verifikasi tim Movira.';
         case ACCOUNT_STATUS_REJECTED:
             return 'Pendaftaran akun kamu ditolak. Hubungi admin RAKI.';
         case 'suspended':
@@ -42,6 +54,22 @@ function accountStatusBlockMessage($status): ?string {
 // session of a user who was deactivated while logged in.
 function accountIsNonaktif($status): bool {
     return in_array(strtolower(trim((string)$status)), ['suspended', 'disabled', 'inactive', 'nonaktif'], true);
+}
+
+// Company code as typed by a driver: spaces and dashes dropped, upper case. "kr7-4qx2" => "KR74QX2".
+function accountNormalizeCompanyCode($code): string {
+    return strtoupper(preg_replace('/[\s\-]/', '', trim((string)$code)));
+}
+
+// A new random company code. Callers retry on a duplicate key (UNIQUE app_company.company_code).
+function accountGenerateCompanyCode(): string {
+    $alphabet = ACCOUNT_COMPANY_CODE_ALPHABET;
+    $max = strlen($alphabet) - 1;
+    $code = '';
+    for ($i = 0; $i < ACCOUNT_COMPANY_CODE_LENGTH; $i++) {
+        $code .= $alphabet[random_int(0, $max)];
+    }
+    return $code;
 }
 
 // 0812…, +62 812…, 62-812… => 62812…. Returns null when the result isn't 62 + digits, 10–15 long.
@@ -114,6 +142,19 @@ function accountValidateRegistration($input): array {
         return ['error' => 'App ID tidak valid.'];
     }
 
+    // Missing account_type = Mitra/Franchise (what older clients send).
+    $accountType = strtolower(trim((string)($input['account_type'] ?? ACCOUNT_TYPE_MITRA)));
+    if (!in_array($accountType, [ACCOUNT_TYPE_MITRA, ACCOUNT_TYPE_ABANG], true)) {
+        return ['error' => 'Jenis akun tidak valid.'];
+    }
+    $companyCode = '';
+    if ($accountType === ACCOUNT_TYPE_ABANG) {
+        $companyCode = accountNormalizeCompanyCode($input['company_code'] ?? '');
+        if ($companyCode === '') {
+            return ['error' => 'Masukkan kode perusahaan dari owner outlet kamu.'];
+        }
+    }
+
     return ['data' => [
         'username'     => $username,
         'password'     => $password,
@@ -121,6 +162,8 @@ function accountValidateRegistration($input): array {
         'phone_number' => $phone,
         'email'        => $email,
         'app_id'       => $appId,
+        'account_type' => $accountType,
+        'company_code' => $companyCode,
     ]];
 }
 
@@ -218,6 +261,11 @@ function accountIsGrantableRole(?string $roleName): bool {
 
 function accountIsManagerRole(?string $roleName): bool {
     return $roleName !== null && preg_match(ACCOUNT_MANAGER_ROLE_PATTERN, $roleName) === 1;
+}
+
+// Mitra/Franchise only (not Owner): the business owner of one outlet.
+function accountIsMitraRole(?string $roleName): bool {
+    return $roleName !== null && preg_match('/\b(mitra|franchise)\b/i', $roleName) === 1;
 }
 
 // --- DB helpers ---

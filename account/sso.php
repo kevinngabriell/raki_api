@@ -54,7 +54,7 @@ function sso_login($conn, $input){
     }
 
     // Same gate as login.php (movira_sso_load_user already requires account_status = 'verified').
-    $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null);
+    $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null, !empty($row['company_id']));
     if ($blockedMessage !== null) {
         jsonResponse(403, $blockedMessage);
     }
