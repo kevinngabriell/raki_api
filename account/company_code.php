@@ -1,6 +1,6 @@
 <?php
 // Company codes that drivers (Abang) type when they sign up. Managed by the Movira team (Owner role).
-//   GET   ?company_id=...                       current code and whether it is active
+//   GET   ?company_id=...                       current code and whether it is active (Owner, or Mitra for own outlet)
 //   POST  { company_id }                        generate a new code; the previous one stops working at once
 //   PATCH { company_id, is_active: true|false } switch the current code on or off
 require_once '../connection/db.php';
@@ -36,18 +36,20 @@ function companyCodeRow($conn, string $companyId): array {
 try {
     $decoded = requireAuth();
     $conn = DB::conn();
-    requireOwner($decoded);
     $method = $_SERVER['REQUEST_METHOD'];
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $app = ACCOUNT_RAKI_APP_ID;
 
     switch ($method) {
         case 'GET':
+            // Owner (any outlet) and Mitra (own outlet only, via requireCompanyAccess) may read the code.
+            requireManager($decoded);
             $companyId = requireCompanyAccess($conn, $decoded, $_GET['company_id'] ?? null);
             jsonResponse(200, 'Company code fetched', companyCodeRow($conn, $companyId));
             break;
 
         case 'POST':
+            requireOwner($decoded);
             $input = json_decode(file_get_contents('php://input'), true);
             $companyId = requireCompanyAccess($conn, $decoded, is_array($input) ? ($input['company_id'] ?? null) : null);
             companyCodeRow($conn, $companyId); // 404 when the company does not exist
@@ -75,6 +77,7 @@ try {
             break;
 
         case 'PATCH':
+            requireOwner($decoded);
             $input = json_decode(file_get_contents('php://input'), true);
             if (!is_array($input) || !array_key_exists('is_active', $input) || !is_bool($input['is_active'])) {
                 jsonResponse(400, 'is_active wajib diisi (true atau false).');

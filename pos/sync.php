@@ -1,0 +1,126 @@
+<?php
+// POST /pos/sync.php: the offline POS queue sends its saved sales in one request (docs: raki-dashboard
+// docs/pos-offline-mode-requirements.md §2.3). Each sale is saved on its own, with the same rules as
+// POST /transaction/index.php. One bad sale does not stop the others.
+
+require_once '../connection/db.php';
+require_once '../vendor/autoload.php';
+require_once '../general.php';
+require_once '../config.php';
+require_once '../log.php';
+require_once __DIR__ . '/../transaction/create-transaction.php';
+
+const POS_SYNC_MAX_BATCH = 50;
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
+
+$decoded = requireAuth();
+
+try {
+    $conn = DB::conn();
+    $schema = DB_SCHEMA;
+    $token_username = $decoded->username;
+    $token_company = $decoded->company_id ?? null;
+    $method = $_SERVER['REQUEST_METHOD'];
+
+    if ($method !== 'POST') {
+        jsonResponse(405, 'Method Not Allowed');
+    }
+
+    $input = json_decode(file_get_contents('php://input'), true);
+    if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
+        jsonResponse(400, 'Invalid JSON body');
+    }
+    $batch = $input['transactions'] ?? null;
+    if (!is_array($batch) || count($batch) === 0) {
+        jsonResponse(400, 'transactions wajib berisi minimal 1 transaksi');
+    }
+    if (count($batch) > POS_SYNC_MAX_BATCH) {
+        jsonResponse(400, 'transactions maksimal ' . POS_SYNC_MAX_BATCH . ' per permintaan');
+    }
+
+    $results = [];
+    foreach ($batch as $trx) {
+        $clientId = is_array($trx) && isset($trx['client_transaction_id']) ? (string)$trx['client_transaction_id'] : null;
+        $row = ['client_transaction_id' => $clientId];
+
+        if (!is_array($trx)) {
+            $results[] = $row + ['status' => 'rejected', 'reason' => 'Transaksi tidak valid'];
+            continue;
+        }
+        if (!isset($trx['occurred_at']) || trim((string)$trx['occurred_at']) === '') {
+            $results[] = $row + ['status' => 'rejected', 'reason' => 'occurred_at wajib diisi untuk sinkronisasi'];
+            continue;
+        }
+
+        $GLOBALS['TXN_BATCH'] = true;
+        try {
+            createTransaction($conn, $schema, $trx, $token_username, $decoded->role ?? null, $token_company);
+            // createTransaction always replies through txnRespond, so reaching this line is a bug.
+            $results[] = $row + ['status' => 'rejected', 'reason' => 'Respons tidak dikenali'];
+        } catch (TransactionReply $reply) {
+            if ($reply->status === 201) {
+                $data = $reply->data;
+                $results[] = $row + [
+                    'status' => 'created',
+                    'transaction_id' => $data['transaction_id'] ?? null,
+                    'queue_number' => $data['queue_number'] ?? null,
+                    'total_amount' => $data['total_amount'] ?? null,
+                    'sync_diff_amount' => $data['sync_diff_amount'] ?? null,
+                    'stock_overrun' => (bool)($data['stock_overrun'] ?? false),
+                ];
+            } elseif ($reply->status === 200 && !empty($reply->data['duplicate'])) {
+                $data = $reply->data;
+                $results[] = $row + [
+                    'status' => 'duplicate',
+                    'transaction_id' => $data['transaction_id'] ?? null,
+                    'queue_number' => $data['queue_number'] ?? null,
+                    'total_amount' => $data['total_amount'] ?? null,
+                    'stock_overrun' => (bool)($data['stock_overrun'] ?? false),
+                ];
+            } elseif ($reply->status >= 400 && $reply->status < 500) {
+                $results[] = $row + ['status' => 'rejected', 'reason' => $reply->getMessage()] + array_intersect_key($reply->data, ['reason' => true]);
+            } else {
+                $results[] = $row + ['status' => 'error', 'reason' => 'Gagal menyimpan transaksi'];
+            }
+        } catch (Throwable $e) {
+            logApiError($conn, [
+                'error_level'   => 'error',
+                'http_status'   => 500,
+                'endpoint'      => '/pos/sync.php',
+                'method'        => 'POST',
+                'error_message' => $e->getMessage(),
+                'user_identifier' => $token_username,
+                'company_id'      => $token_company,
+            ]);
+            $results[] = $row + ['status' => 'error', 'reason' => 'Gagal menyimpan transaksi'];
+        }
+        $GLOBALS['TXN_BATCH'] = false;
+    }
+
+    $counts = array_count_values(array_column($results, 'status'));
+    jsonResponse(200, 'Sync processed', [
+        'results' => $results,
+        'summary' => [
+            'created' => $counts['created'] ?? 0,
+            'stock_overrun' => count(array_filter($results, fn($r) => !empty($r['stock_overrun']))),
+            'duplicate' => $counts['duplicate'] ?? 0,
+            'rejected' => $counts['rejected'] ?? 0,
+            'error' => $counts['error'] ?? 0,
+        ],
+    ]);
+} catch (Exception $e) {
+    logApiError($conn ?? null, [
+        'error_level' => 'error',
+        'http_status' => 500,
+        'endpoint' => '/pos/sync.php',
+        'method' => $_SERVER['REQUEST_METHOD'] ?? '',
+        'error_message' => $e->getMessage(),
+        'user_identifier' => $decoded->username ?? null,
+        'company_id' => $decoded->company_id ?? null,
+    ]);
+    jsonResponse(500, 'Internal Server Error');
+}
