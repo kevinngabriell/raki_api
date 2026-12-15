@@ -1115,16 +1115,17 @@ Each transaction takes the same fields as [POST /transaction/index.php](#post-tr
 ```json
 {
   "results": [
-    { "client_transaction_id": "3f1c…", "status": "created", "transaction_id": "trx…", "queue_number": 12, "total_amount": 30000, "sync_diff_amount": null },
-    { "client_transaction_id": "9a2b…", "status": "duplicate", "transaction_id": "trx…", "queue_number": 11, "total_amount": 15000 },
+    { "client_transaction_id": "3f1c…", "status": "created", "transaction_id": "trx…", "queue_number": 12, "total_amount": 30000, "sync_diff_amount": null, "stock_overrun": false },
+    { "client_transaction_id": "9a2b…", "status": "duplicate", "transaction_id": "trx…", "queue_number": 11, "total_amount": 15000, "stock_overrun": true },
     { "client_transaction_id": "c7d0…", "status": "rejected", "reason": "occurred_at ada di masa depan" }
   ],
-  "summary": { "created": 1, "duplicate": 1, "rejected": 1, "error": 0 }
+  "summary": { "created": 1, "stock_overrun": 1, "duplicate": 1, "rejected": 1, "error": 0 }
 }
 ```
 
 - `created`: saved now. `sync_diff_amount` is set when the device total differed from the server total.
-- `duplicate`: this `client_transaction_id` was saved before. Nothing new was recorded.
+- `stock_overrun`: `true` when this sale took a menu past its work session's stock (`work_session_stock.qty_start`), counting the session's sales up to this sale's `transaction_date`. The sale is still saved and never refused for stock. The flag is stored on the transaction (`transaction.stock_overrun`, migration `011_pos_stock_overrun.sql`) for reconciliation. Menus with no session stock row are not checked. `summary.stock_overrun` counts the created sales with the flag.
+- `duplicate`: this `client_transaction_id` was saved before. Nothing new was recorded. `stock_overrun` is the saved value.
 - `rejected`: a validation error (400 rules), with `reason`. The device should keep the sale for review.
 - `error`: the server failed on this sale. Safe to retry with the same `client_transaction_id`.
 

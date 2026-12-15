@@ -43,7 +43,7 @@ Pesan untuk akun pending:
 ## Endpoint baru
 
 ### GET /account/company_code.php?company_id=...
-Owner saja. Respons:
+Owner (semua outlet) atau Mitra/Franchise (hanya outlet sendiri; outlet lain 403). Respons:
 ```json
 { "company_id": "company6abc", "company_name": "Raki Coffee Sudirman", "company_code": "KR74QX2M", "is_active": true }
 ```

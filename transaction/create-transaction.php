@@ -32,6 +32,48 @@ function txnRespond(int $code, string $message, array $data = []): void {
     jsonResponse($code, $message, $data);
 }
 
+// Offline stock (docs §2.6, §4 nomor 4): true when this saved sale takes its menu past the session's stock.
+// Counts the session's sales that happened at or before this sale (by transaction_date), so the sale that
+// goes over is the one flagged, whatever order the device sent them in. Menus with no session stock row are not checked.
+function offlineStockOverrun(mysqli $conn, string $schema, string $transaction_id): bool {
+    $stmtSale = $conn->prepare("SELECT session_id, transaction_date FROM {$schema}.transaction WHERE transaction_id = ?");
+    $stmtSale->bind_param('s', $transaction_id);
+    $stmtSale->execute();
+    $sale = $stmtSale->get_result()->fetch_assoc();
+    $stmtSale->close();
+    if (!$sale || empty($sale['session_id'])) {
+        return false;
+    }
+
+    $stmtLines = $conn->prepare("SELECT td.menu_id, SUM(td.quantity) AS qty FROM {$schema}.transaction_detail td WHERE td.transaction_id = ? AND td.menu_id IS NOT NULL GROUP BY td.menu_id");
+    $stmtLines->bind_param('s', $transaction_id);
+    $stmtLines->execute();
+    $lines = $stmtLines->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmtLines->close();
+
+    $stmtLeft = $conn->prepare(
+        "SELECT MAX(wss.qty_start) AS qty_start, COALESCE(SUM(td.quantity), 0) AS qty_before
+         FROM {$schema}.work_session_stock wss
+         LEFT JOIN {$schema}.`transaction` t ON t.session_id = wss.session_id AND t.transaction_id <> ? AND t.transaction_date <= ?
+         LEFT JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id AND td.menu_id = wss.menu_id
+         WHERE wss.session_id = ? AND wss.menu_id = ?"
+    );
+    foreach ($lines as $line) {
+        $stmtLeft->bind_param('ssss', $transaction_id, $sale['transaction_date'], $sale['session_id'], $line['menu_id']);
+        $stmtLeft->execute();
+        $left = $stmtLeft->get_result()->fetch_assoc();
+        if ($left['qty_start'] === null) {
+            continue; // menu not in this session's stock
+        }
+        if ((int)$left['qty_before'] + (int)$line['qty'] > (int)$left['qty_start']) {
+            $stmtLeft->close();
+            return true;
+        }
+    }
+    $stmtLeft->close();
+    return false;
+}
+
 // Cashier roles (app_role.role_name) whose sales get a No. Antrian from pos_queue_counter.
 // The Outlet POS saves through this endpoint; the Abang app uses /pos/transaction.php.
 const QUEUE_NUMBER_ROLES = ['Outlet'];
@@ -113,7 +155,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $client_transaction_id)) {
             txnRespond(400, 'client_transaction_id harus berformat UUID');
         }
-        $stmtDup = $conn->prepare("SELECT transaction_id, transaction_date, total_amount, queue_number FROM {$schema}.transaction WHERE company_id = ? AND client_transaction_id = ? LIMIT 1");
+        $stmtDup = $conn->prepare("SELECT transaction_id, transaction_date, total_amount, queue_number, stock_overrun FROM {$schema}.transaction WHERE company_id = ? AND client_transaction_id = ? LIMIT 1");
         $stmtDup->bind_param('ss', $company_id, $client_transaction_id);
         $stmtDup->execute();
         $dup = $stmtDup->get_result()->fetch_assoc();
@@ -126,6 +168,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'total_amount' => 0 + $dup['total_amount'],
                 'queue_number' => $dup['queue_number'] !== null ? (int)$dup['queue_number'] : null,
                 'client_transaction_id' => $client_transaction_id,
+                'stock_overrun' => (bool)$dup['stock_overrun'],
                 'duplicate' => true,
             ]);
         }
@@ -784,6 +827,21 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             }
         }
 
+        // Stok offline (§2.6): an offline sale is saved even when it goes past the session's stock. It is flagged instead.
+        // Inside the DB transaction, so the flag and the sale are saved together.
+        $stock_overrun = false;
+        if (!$edit && $occurred_at !== null && $source !== 'bundle') {
+            $stock_overrun = offlineStockOverrun($conn, $schema, $transaction_id);
+            if ($stock_overrun) {
+                $stmtOverrun = $conn->prepare("UPDATE {$schema}.transaction SET stock_overrun = 1 WHERE transaction_id = ?");
+                $stmtOverrun->bind_param('s', $transaction_id);
+                if (!$stmtOverrun->execute()) {
+                    throw new Exception('Execute stock overrun flag failed: ' . $stmtOverrun->error);
+                }
+                $stmtOverrun->close();
+            }
+        }
+
         // Commit
         $conn->commit();
 
@@ -887,6 +945,9 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         }
         if ($sync_diff_amount !== null) {
             $response['sync_diff_amount'] = $sync_diff_amount;
+        }
+        if ($occurred_at !== null) {
+            $response['stock_overrun'] = $stock_overrun;
         }
         txnRespond($edit ? 200 : 201, $edit ? 'Transaction updated' : 'Transaction created', $response);
     } catch (VoucherRaceException $e) {

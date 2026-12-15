@@ -70,6 +70,7 @@ try {
                     'queue_number' => $data['queue_number'] ?? null,
                     'total_amount' => $data['total_amount'] ?? null,
                     'sync_diff_amount' => $data['sync_diff_amount'] ?? null,
+                    'stock_overrun' => (bool)($data['stock_overrun'] ?? false),
                 ];
             } elseif ($reply->status === 200 && !empty($reply->data['duplicate'])) {
                 $data = $reply->data;
@@ -78,6 +79,7 @@ try {
                     'transaction_id' => $data['transaction_id'] ?? null,
                     'queue_number' => $data['queue_number'] ?? null,
                     'total_amount' => $data['total_amount'] ?? null,
+                    'stock_overrun' => (bool)($data['stock_overrun'] ?? false),
                 ];
             } elseif ($reply->status >= 400 && $reply->status < 500) {
                 $results[] = $row + ['status' => 'rejected', 'reason' => $reply->getMessage()] + array_intersect_key($reply->data, ['reason' => true]);
@@ -104,6 +106,7 @@ try {
         'results' => $results,
         'summary' => [
             'created' => $counts['created'] ?? 0,
+            'stock_overrun' => count(array_filter($results, fn($r) => !empty($r['stock_overrun']))),
             'duplicate' => $counts['duplicate'] ?? 0,
             'rejected' => $counts['rejected'] ?? 0,
             'error' => $counts['error'] ?? 0,
