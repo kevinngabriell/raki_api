@@ -423,7 +423,7 @@ $showAll = $method === 'GET' && in_array((string)($_GET['show_all'] ?? ''), ['1'
 if ($method !== 'GET' || $showAll) {
     $decoded = requireAuth();
     $token_username = $decoded->username;
-    if (!isMenuManager($decoded)) {
+    if (!isMenuManager($decoded) && !($method === 'GET' && isMenuReader($decoded))) {
         menuError($conn, 403, 'Only the Owner can manage menus', $method, $token_username);
     }
     if ($method === 'POST' || $method === 'PUT') {

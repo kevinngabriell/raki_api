@@ -39,6 +39,7 @@ Pesan untuk akun pending:
 - Owner: melihat pendaftar Mitra (tanpa company) dan driver dari outlet yang bisa dia akses. Sama seperti sebelumnya, ditambah field `company_id` dan `account_type` (`abang` | `mitra`).
 - Mitra/Franchise (baru): melihat dan meninjau hanya driver outletnya sendiri. Tidak bisa melihat atau menyetujui Mitra baru.
 - `approve` untuk driver: company dikunci ke kode yang dipakai. `company_id` boleh dikirim hanya jika sama. Role harus `app_role6902bc0cbb991` (Abang).
+- `approve` untuk Mitra/Franchise: outlet diaktifkan dan langsung dibuatkan kode perusahaan (kalau belum punya), supaya driver bisa mendaftar. Kode dibuat otomatis, tidak perlu Owner memanggil POST.
 
 ## Endpoint baru
 

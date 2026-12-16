@@ -203,6 +203,8 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
         $stmtCustomer->bind_param('s', $companyId);
         $stmtCustomer->execute();
         $stmtCustomer->close();
+        // The outlet is live now: its drivers need a company code to sign up (none exists until this point).
+        accountIssueCompanyCodeIfMissing($conn, $companyId);
     }
 
     jsonResponse(200, 'Akun disetujui', [

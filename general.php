@@ -166,6 +166,11 @@ function isMenuManager(object $decoded): bool {
     return in_array($decoded->role ?? '', $roles, true);
 }
 
+/** Mitra/Franchise may read the full menu catalog (GET show_all), never change it. */
+function isMenuReader(object $decoded): bool {
+    return ($decoded->role ?? '') === 'app_role6902bc0633f27';
+}
+
 /** Logs (via log.php) and sends an error response. */
 function apiReject($conn, string $endpoint, string $method, ?string $username, int $status, string $message): never {
     logApiError($conn, [

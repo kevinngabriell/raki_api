@@ -301,6 +301,29 @@ function accountRoleName(mysqli $conn, ?string $appRoleId): ?string {
     return $row['role_name'] ?? null;
 }
 
+// Gives an outlet a company code and switches it on, when the outlet has none yet. A Mitra outlet starts
+// with NULL (account/register.php), so its drivers could never sign up. An existing code is kept.
+function accountIssueCompanyCodeIfMissing(mysqli $conn, string $companyId): void {
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    $app = ACCOUNT_RAKI_APP_ID;
+    // UNIQUE(company_code): on a collision, retry with another code.
+    for ($attempt = 0; $attempt < 5; $attempt++) {
+        $code = accountGenerateCompanyCode();
+        try {
+            $stmt = $conn->prepare("UPDATE {$coreSchema}.app_company SET company_code = ?, company_code_active = 1 WHERE company_id = ? AND app_id = ? AND company_code IS NULL");
+            $stmt->bind_param('sss', $code, $companyId, $app);
+            $stmt->execute();
+            $stmt->close();
+            return;
+        } catch (mysqli_sql_exception $e) {
+            if ($e->getCode() !== 1062) {
+                throw $e;
+            }
+        }
+    }
+    throw new Exception("Failed to issue company code for $companyId");
+}
+
 // --- Forgot password (account/forgot_password.php) ---
 
 // Team decisions (docs/backend-endpoints-revamp.md §1): OTP valid 5 minutes, 3 wrong attempts burn the code,
