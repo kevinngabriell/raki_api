@@ -84,7 +84,7 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     }
 
     $appId = ACCOUNT_RAKI_APP_ID;
-    $stmtUser = $conn->prepare("SELECT user_id, username, account_status, company_id FROM {$coreSchema}.app_user WHERE user_id = ? AND app_id = ? LIMIT 1");
+    $stmtUser = $conn->prepare("SELECT user_id, username, account_status, company_id, pending_company_id FROM {$coreSchema}.app_user WHERE user_id = ? AND app_id = ? LIMIT 1");
     $stmtUser->bind_param('ss', $userId, $appId);
     $stmtUser->execute();
     $user = $stmtUser->get_result()->fetch_assoc();
@@ -107,11 +107,34 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     if ($action === 'reject') {
         $newStatus = ACCOUNT_STATUS_REJECTED;
         $pending = ACCOUNT_STATUS_PENDING;
-        $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET account_status = ?, updated_at = NOW() WHERE user_id = ? AND account_status = ?");
-        $stmt->bind_param('sss', $newStatus, $userId, $pending);
-        $stmt->execute();
-        if ($stmt->affected_rows !== 1) {
-            jsonResponse(409, 'Akun ini tidak sedang menunggu persetujuan.');
+        // The status change and the outlet cleanup succeed or fail together.
+        $conn->begin_transaction();
+        try {
+            $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET account_status = ?, updated_at = NOW() WHERE user_id = ? AND account_status = ?");
+            $stmt->bind_param('sss', $newStatus, $userId, $pending);
+            $stmt->execute();
+            if ($stmt->affected_rows !== 1) {
+                $conn->rollback();
+                jsonResponse(409, 'Akun ini tidak sedang menunggu persetujuan.');
+            }
+
+            $rejectedOutletId = trim((string)($user['pending_company_id'] ?? ''));
+            if ($rejectedOutletId !== '') {
+                // A rejected Mitra's outlet and customer were never used. Soft-delete them: the rows stay for audit
+                // and can be restored. Only rows still pending are touched.
+                $stmtCustomer = $conn->prepare("UPDATE {$coreSchema}.customer c JOIN {$coreSchema}.app_company co ON co.customer_id = c.customer_id SET c.status = 'inactive' WHERE co.company_id = ? AND c.status = 'pending'");
+                $stmtCustomer->bind_param('s', $rejectedOutletId);
+                $stmtCustomer->execute();
+                $stmtCustomer->close();
+                $stmtOutlet = $conn->prepare("UPDATE {$coreSchema}.app_company SET is_deleted = 1, deleted_at = NOW(), status = 'inactive' WHERE company_id = ? AND status = 'pending'");
+                $stmtOutlet->bind_param('s', $rejectedOutletId);
+                $stmtOutlet->execute();
+                $stmtOutlet->close();
+            }
+            $conn->commit();
+        } catch (Throwable $e) {
+            $conn->rollback();
+            throw $e;
         }
 
         // There is no column for the reason yet; it is only echoed back.
@@ -131,6 +154,10 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
             jsonResponse(400, 'Driver ini mendaftar dengan kode perusahaan lain.');
         }
         $companyId = $requestedCompanyId;
+    } elseif (trim((string)($user['pending_company_id'] ?? '')) !== '') {
+        // Mitra/Franchise: the outlet created at sign-up becomes this account's company.
+        $companyId = trim((string)$user['pending_company_id']);
+        $activatesOutlet = true;
     } else {
         $ownerCompanyId = $decoded->company_id ?? null;
         if (!$ownerCompanyId) {
@@ -164,6 +191,20 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     $stmt->execute();
     if ($stmt->affected_rows !== 1) {
         jsonResponse(409, 'Akun ini tidak sedang menunggu persetujuan.');
+    }
+
+    if (!empty($activatesOutlet)) {
+        // The outlet and its customer were 'pending' since sign-up; approval makes them active.
+        $stmtOutlet = $conn->prepare("UPDATE {$coreSchema}.app_company SET status = 'active' WHERE company_id = ? AND status = 'pending'");
+        $stmtOutlet->bind_param('s', $companyId);
+        $stmtOutlet->execute();
+        $stmtOutlet->close();
+        $stmtCustomer = $conn->prepare("UPDATE {$coreSchema}.customer c JOIN {$coreSchema}.app_company co ON co.customer_id = c.customer_id SET c.status = 'active' WHERE co.company_id = ? AND c.status = 'pending'");
+        $stmtCustomer->bind_param('s', $companyId);
+        $stmtCustomer->execute();
+        $stmtCustomer->close();
+        // The outlet is live now: its drivers need a company code to sign up (none exists until this point).
+        accountIssueCompanyCodeIfMissing($conn, $companyId);
     }
 
     jsonResponse(200, 'Akun disetujui', [

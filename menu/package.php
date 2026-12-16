@@ -665,7 +665,7 @@ $showAll = $method === 'GET' && in_array((string)($_GET['show_all'] ?? ''), ['1'
 if ($method !== 'GET' || $showAll) {
     $decoded = requireAuth();
     $token_username = $decoded->username;
-    if (!isMenuManager($decoded)) {
+    if (!isMenuManager($decoded) && !($method === 'GET' && isMenuReader($decoded))) {
         logApiError($conn, [
             'error_level'     => 'warning',
             'http_status'     => 403,

@@ -21,6 +21,30 @@ function accountFindCompanyByCode($conn, string $appId, string $code) {
     return (int)$row['company_code_active'] === 1 ? $row['company_id'] : false;
 }
 
+// Mitra/Franchise sign-up: creates the customer (one business, movira_core.customer) and its outlet
+// (app_company) named by the owner. Both stay 'pending' until Owner approves (pending.php).
+// No company code is issued (company_code NULL, inactive), so no driver can join through this outlet.
+// The customer code follows the v1 rule in Movira's schema doc (§2.2.2): "V1-" + 6 chars of the id.
+// Returns the new company_id.
+function registerCreateOutletCompany($conn, string $appId, string $outletName): string {
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    $customerId = 'cust' . uniqid();
+    $customerCode = 'V1-' . strtoupper(substr($customerId, -6));
+    $companyId = 'comp' . uniqid();
+    $status = 'pending';
+
+    $stmtCustomer = $conn->prepare("INSERT INTO {$coreSchema}.customer (customer_id, customer_code, customer_name, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, 'Dibuat otomatis dari pendaftaran mitra', NOW(), NOW())");
+    $stmtCustomer->bind_param('ssss', $customerId, $customerCode, $outletName, $status);
+    $stmtCustomer->execute();
+    $stmtCustomer->close();
+
+    $stmt = $conn->prepare("INSERT INTO {$coreSchema}.app_company (company_id, customer_id, company_code, company_code_active, company_name, app_id, status, created_at, updated_at) VALUES (?, ?, NULL, 0, ?, ?, ?, NOW(), NOW())");
+    $stmt->bind_param('sssss', $companyId, $customerId, $outletName, $appId, $status);
+    $stmt->execute();
+    $stmt->close();
+    return $companyId;
+}
+
 // Self-registration. The account is created pending, with no role. Its company is set only from a valid company code (driver):
 // any app_role_id the client sends is ignored (this endpoint is public, so trusting
 // it would let anyone create an Owner). An Owner grants the role through
@@ -83,8 +107,15 @@ function register($conn, $input){
     $userID = "user" . uniqid();
     $status = ACCOUNT_STATUS_PENDING;
 
-    $stmtInsert = $conn->prepare("INSERT INTO {$coreSchema}.app_user (user_id, username, password, app_id, app_role_id, company_id, first_name, phone_number, email, account_status, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, NOW())");
-    $stmtInsert->bind_param('sssssssss', $userID, $username, $hashedPassword, $appId, $companyId, $data['full_name'], $data['phone_number'], $data['email'], $status);
+    // The outlet and the account are saved together: if the account insert fails, the outlet is rolled back too.
+    $conn->begin_transaction();
+    $pendingCompanyId = null;
+    if ($data['account_type'] === ACCOUNT_TYPE_MITRA) {
+        $pendingCompanyId = registerCreateOutletCompany($conn, $appId, $data['business_name']);
+    }
+
+    $stmtInsert = $conn->prepare("INSERT INTO {$coreSchema}.app_user (user_id, username, password, app_id, app_role_id, company_id, pending_company_id, first_name, phone_number, email, account_status, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NOW())");
+    $stmtInsert->bind_param('ssssssssss', $userID, $username, $hashedPassword, $appId, $companyId, $pendingCompanyId, $data['full_name'], $data['phone_number'], $data['email'], $status);
 
     try {
         $inserted = $stmtInsert->execute();
@@ -97,12 +128,14 @@ function register($conn, $input){
     }
 
     if (!$inserted) {
+        $conn->rollback();
         // Lost a race with a concurrent sign-up for the same username.
         if ($errno === 1062) {
             jsonResponse(409, 'Username sudah dipakai');
         }
         throw new Exception('Failed to create user: ' . $error);
     }
+    $conn->commit();
 
     $message = $data['account_type'] === ACCOUNT_TYPE_ABANG
         ? 'Pendaftaran berhasil. Akun kamu menunggu persetujuan owner outlet.'

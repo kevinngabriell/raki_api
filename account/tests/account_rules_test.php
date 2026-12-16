@@ -30,6 +30,7 @@ function valid(array $overrides = []): array {
         'full_name'    => '  Adi Pratama ',
         'phone_number' => '6281234567890',
         'email'        => 'adi@email.com',
+        'business_name' => 'Kopi Adi Dago',
         'app_id'       => ACCOUNT_RAKI_APP_ID,
         'app_role_id'  => 'app_role6902bbb67a429', // Owner: must be ignored
     ], $overrides);
@@ -134,12 +135,16 @@ check('code normalize null-safe', accountNormalizeCompanyCode(null), '');
 $generated = accountGenerateCompanyCode();
 check('generated code length', strlen($generated), ACCOUNT_COMPANY_CODE_LENGTH);
 check('generated code uses only the alphabet', preg_match('/^[' . ACCOUNT_COMPANY_CODE_ALPHABET . ']+$/', $generated) === 1, true);
-$base = ['username'=>'a.b','password'=>'RAKI12345x','full_name'=>'A','phone_number'=>'6281234567890','email'=>'a@b.co','app_id'=>ACCOUNT_RAKI_APP_ID];
+$base = ['username'=>'a.b','password'=>'RAKI12345x','full_name'=>'A','phone_number'=>'6281234567890','email'=>'a@b.co','business_name'=>'Kopi A','app_id'=>ACCOUNT_RAKI_APP_ID];
 check('no account_type = mitra', accountValidateRegistration($base)['data']['account_type'], 'mitra');
 check('abang without code rejected', accountValidateRegistration($base + ['account_type'=>'abang'])['error'], 'Masukkan kode perusahaan dari owner outlet kamu.');
 check('abang code normalized', accountValidateRegistration($base + ['account_type'=>'abang','company_code'=>'kr74-qx2m'])['data']['company_code'], 'KR74QX2M');
 check('unknown account_type rejected', accountValidateRegistration($base + ['account_type'=>'owner'])['error'], 'Jenis akun tidak valid.');
 check('mitra ignores company code', accountValidateRegistration($base + ['account_type'=>'mitra','company_code'=>'XX'])['data']['company_code'], '');
+check('mitra business name kept', accountValidateRegistration(array_merge($base, ['business_name'=>'  Kopi Adi Dago ']))['data']['business_name'], 'Kopi Adi Dago');
+check('mitra without business name rejected', accountValidateRegistration(array_merge($base, ['business_name'=>' ']))['error'], 'Nama outlet wajib diisi.');
+check('mitra business name too long rejected', accountValidateRegistration(array_merge($base, ['business_name'=>str_repeat('a', 101)]))['error'], 'Nama outlet maksimal 100 karakter.');
+check('abang does not need business name', isset(accountValidateRegistration(array_merge($base, ['account_type'=>'abang','company_code'=>'KR74QX2M','business_name'=>'']))['data']), true);
 check('mitra role check', accountIsMitraRole('Franchise'), true);
 check('owner is not mitra role', accountIsMitraRole('Owner'), false);
 

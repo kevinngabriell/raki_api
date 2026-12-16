@@ -568,6 +568,10 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
     // Decides both the queue number below and the per-transaction notification after commit.
     $creatorRoleName = promoResolveRoleName($conn, $role);
+    // Sales made in the native app (client_platform = 'native', also set on offline-synced sales) are not sent to
+    // WhatsApp one by one: one WA per sale, and a sync batch of up to 50 at once, gets the business number blocked.
+    // They are summarised by the daily recap (notification/wa_recap_cron.php) instead. Web sales keep the per-sale message.
+    $isNativeClient = ($input['client_platform'] ?? null) === 'native';
 
     // Start transaction
     $conn->begin_transaction();
@@ -858,7 +862,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         // Notifications (WhatsApp + email fallback) must never turn an already-committed
         // transaction into a reported failure, so any error here is swallowed and logged.
         try {
-            if ($creatorRoleName !== 'Outlet') {
+            if ($creatorRoleName !== 'Outlet' && !$isNativeClient) {
                 // Fetch PIC contact from app_company
                 $sqlPhone = "SELECT pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?";
                 $stmtPhone = $conn->prepare($sqlPhone);
