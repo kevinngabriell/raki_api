@@ -29,6 +29,8 @@ const ACCOUNT_TYPE_ABANG = 'abang';
 // Characters for company codes: no 0/O/1/I/L so codes can be read out loud.
 const ACCOUNT_COMPANY_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const ACCOUNT_COMPANY_CODE_LENGTH = 8;
+// Mitra/Franchise outlet name (app_company.company_name), same limit as Kasso's sign-up.
+const ACCOUNT_BUSINESS_NAME_MAX = 100;
 
 // Message shown on the login page as-is, or null when the account may log in.
 // $driverSignup: the account has a company_id from a company code (Abang sign-up).
@@ -148,22 +150,33 @@ function accountValidateRegistration($input): array {
         return ['error' => 'Jenis akun tidak valid.'];
     }
     $companyCode = '';
+    $businessName = '';
     if ($accountType === ACCOUNT_TYPE_ABANG) {
         $companyCode = accountNormalizeCompanyCode($input['company_code'] ?? '');
         if ($companyCode === '') {
             return ['error' => 'Masukkan kode perusahaan dari owner outlet kamu.'];
         }
+    } else {
+        // Mitra/Franchise names the outlet it owns; sign-up creates that outlet (app_company).
+        $businessName = trim((string)($input['business_name'] ?? ''));
+        if ($businessName === '') {
+            return ['error' => 'Nama outlet wajib diisi.'];
+        }
+        if (mb_strlen($businessName) > ACCOUNT_BUSINESS_NAME_MAX) {
+            return ['error' => 'Nama outlet maksimal ' . ACCOUNT_BUSINESS_NAME_MAX . ' karakter.'];
+        }
     }
 
     return ['data' => [
-        'username'     => $username,
-        'password'     => $password,
-        'full_name'    => $fullName,
-        'phone_number' => $phone,
-        'email'        => $email,
-        'app_id'       => $appId,
-        'account_type' => $accountType,
-        'company_code' => $companyCode,
+        'username'      => $username,
+        'password'      => $password,
+        'full_name'     => $fullName,
+        'phone_number'  => $phone,
+        'email'         => $email,
+        'app_id'        => $appId,
+        'account_type'  => $accountType,
+        'company_code'  => $companyCode,
+        'business_name' => $businessName,
     ]];
 }
 
