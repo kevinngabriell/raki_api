@@ -52,6 +52,13 @@ check('publicUrl encodes', $enc->publicUrl('menu/a b.jpg'), 'https://e.example/b
 check('keyFromUrl decodes', $enc->keyFromUrl('https://e.example/b/menu/a%20b.jpg'), 'menu/a b.jpg');
 check('keyFromUrl previous base', $enc->keyFromUrl('https://old.example/b/menu/x.jpg'), 'menu/x.jpg');
 
+// media.php proxy mode (same as Kasso): a base ending in "=" puts the whole key in the query string.
+$proxy = new ObjectStorage('https://e.example', 'auto', 'b', 'k', 's', 'https://getmovira.com/raki-api/media.php?key=', null, ['https://old.example/b']);
+check('proxy publicUrl', $proxy->publicUrl('raki/menu/2026-12/a b.webp'), 'https://getmovira.com/raki-api/media.php?key=raki%2Fmenu%2F2026-12%2Fa%20b.webp');
+check('proxy keyFromUrl', $proxy->keyFromUrl('https://getmovira.com/raki-api/media.php?key=raki%2Fmenu%2F2026-12%2Fa%20b.webp'), 'raki/menu/2026-12/a b.webp');
+check('proxy keyFromUrl previous base', $proxy->keyFromUrl('https://old.example/b/menu/2026-09/x.jpg'), 'menu/2026-09/x.jpg');
+check('proxy keyFromUrl foreign', $proxy->keyFromUrl('https://elsewhere.example/media.php?key=raki%2Fx.webp'), null);
+
 $_ENV = [];
 try {
     ObjectStorage::fromEnv();

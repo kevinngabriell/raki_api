@@ -81,16 +81,21 @@ const QUEUE_NUMBER_ROLES = ['Outlet'];
 // Offline sync (occurred_at): how far a device clock may run ahead, and how old a sale may be when it syncs.
 // OFFLINE_SYNC_MAX_AGE_HOURS is a first value; confirm it with the product owner (docs §4.5).
 const OFFLINE_SYNC_FUTURE_TOLERANCE_SECONDS = 300;
-const OFFLINE_SYNC_MAX_AGE_HOURS = 24;
+const OFFLINE_SYNC_MAX_AGE_HOURS = 72;   // was 24: a sale that is older is quarantined by pos/sync.php, never dropped (A2-007)
+
+// A2-006: how far back a manager may date a sale (staff always get today's date).
+const TXN_BACKDATE_MAX_DAYS = 62;
 
 // Offline sync (docs §4.3): the server's current price for one cart line, from the live menu or package.
 // Null when the menu/package is not active or does not exist; the sale is then rejected.
-function offlineServerUnitPrice($conn, string $schema, array $it, bool $hasPackage): ?float {
+// $activeOnly = false: used for offline sales, which already happened: a menu switched off or archived after the sale is still priced.
+function offlineServerUnitPrice($conn, string $schema, array $it, bool $hasPackage, bool $activeOnly = true): ?float {
     $table  = $hasPackage ? 'package' : 'menu';
     $idCol  = $hasPackage ? 'package_id' : 'menu_id';
     $priceCol = $hasPackage ? 'package_price' : 'price';
     $id = (string)($hasPackage ? $it['package_id'] : $it['menu_id']);
-    $stmt = $conn->prepare("SELECT $priceCol AS server_price FROM {$schema}.$table WHERE $idCol = ? AND is_active = 1 AND is_archived = 0 LIMIT 1");
+    $activeSql = $activeOnly ? ' AND is_active = 1 AND is_archived = 0' : '';
+    $stmt = $conn->prepare("SELECT $priceCol AS server_price FROM {$schema}.$table WHERE $idCol = ?$activeSql LIMIT 1");
     if (!$stmt) {
         throw new Exception('Prepare price lookup failed: ' . $conn->error);
     }
@@ -246,10 +251,47 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $latitude = $latitude === null ? null : (float)$latitude;
     $longitude = $longitude === null ? null : (float)$longitude;
 
-    $transaction_date = isset($input['transaction_date']) && !empty($input['transaction_date']) ? $input['transaction_date'] : getCurrentDateTimeJakarta();
+    // A2-006: the sale date is never taken on trust from the client.
+    //  - offline sale: the device time, already checked above (not in the future, not older than OFFLINE_SYNC_MAX_AGE_HOURS);
+    //  - staff: always today (Jakarta). Backdating would let an expired voucher be used and move revenue between days;
+    //  - Owner/Mitra: a real date, not in the future, at most TXN_BACKDATE_MAX_DAYS back (an edit may keep its original date).
+    $todayJakarta = getCurrentDateTimeJakarta();
+    if ($occurred_at !== null) {
+        $transaction_date = $occurred_at;
+    } elseif (!accessIsManager($actor)) {
+        $transaction_date = $todayJakarta;
+    } else {
+        $rawDate = $input['transaction_date'] ?? null;
+        if ($rawDate === null || trim((string)$rawDate) === '') {
+            $transaction_date = $todayJakarta;
+        } else {
+            $transaction_date = normalizeDateTimeOrNull($rawDate);
+            if ($transaction_date === null) {
+                try {
+                    $transaction_date = (new DateTimeImmutable(trim((string)$rawDate), new DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
+                } catch (Exception $e) {
+                    txnRespond(400, 'transaction_date tidak valid');
+                }
+            }
+            $keepsOwnDate = $edit && substr($transaction_date, 0, 10) === substr((string)$edit['transaction_date'], 0, 10);
+            if (!$keepsOwnDate) {
+                $day   = substr($transaction_date, 0, 10);
+                $today = substr($todayJakarta, 0, 10);
+                if ($day > $today) {
+                    txnRespond(400, 'transaction_date tidak boleh di masa depan');
+                }
+                if ($day < date('Y-m-d', strtotime($today . ' -' . TXN_BACKDATE_MAX_DAYS . ' days'))) {
+                    txnRespond(400, 'transaction_date terlalu lama (maksimal ' . TXN_BACKDATE_MAX_DAYS . ' hari ke belakang)');
+                }
+            }
+        }
+    }
+    // Promo and voucher below judge the sale date from $input, so they must see this validated date.
+    $input['transaction_date'] = $transaction_date;
 
     // Items structure: [{ menu_id, quantity, unit_price }] or [{ package_id, quantity, unit_price }]
     $items = $input['items'];
+    $trust_client_price = $source === 'bundle' || $edit !== null;
 
     // Compute totals and validate each item
     $total_amount = 0;
@@ -302,15 +344,34 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             txnRespond(400, "Invalid item values at index $idx.");
         }
 
-        // Offline sync (docs §4.3): the price is the server's live menu/package price, not the device's.
-        // The device's price is only kept as the sale's record in the difference (sync_diff_amount).
-        // Online sales (no occurred_at) keep the device price, as before.
+        // The price is always the server's menu/package price, never the device's (A2-003).
+        //  - offline sale (docs §4.3): the server price silently replaces the device price, which is only kept as the sale's
+        //    record in the difference (sync_diff_amount). A menu switched off after the sale is still priced;
+        //  - online sale: the device price must equal the server price, otherwise 409 with the current price so the POS can refresh;
+        //  - Owner/Mitra bundle and edits are manager actions that set their own price.
         if ($occurred_at !== null) {
+            $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package, false);
+            if ($server_price === null) {
+                txnRespond(400, $has_package
+                    ? "Paket tidak ditemukan: {$it['package_id']}"
+                    : "Menu tidak ditemukan: {$it['menu_id']}");
+            }
+            $unit_price = $server_price;
+        } elseif (!$trust_client_price) {
             $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package);
             if ($server_price === null) {
                 txnRespond(400, $has_package
                     ? "Paket tidak aktif atau tidak ditemukan: {$it['package_id']}"
                     : "Menu tidak aktif atau tidak ditemukan: {$it['menu_id']}");
+            }
+            if ((int)round($server_price) !== (int)round($unit_price)) {
+                txnRespond(409, 'Harga berubah. Muat ulang menu lalu coba lagi.', [
+                    'reason'       => 'price_changed',
+                    'menu_id'      => $has_package ? null : (string)$it['menu_id'],
+                    'package_id'   => $has_package ? (string)$it['package_id'] : null,
+                    'server_price' => (int)round($server_price),
+                    'client_price' => (int)round($unit_price),
+                ]);
             }
             $unit_price = $server_price;
         }
@@ -411,12 +472,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
         if ($discount_amount > 0) {
             $line_discounts = array_column($promo_result['lines'], 'discount_amount', 'index');
-            foreach ($prepared_items as &$pi) {
-                $share = $line_discounts[$pi['cart_index']] ?? 0;
-                $pi['discount_amount'] = $share;
-                $pi['subtotal'] -= $share;
-            }
-            unset($pi);
+            promoApplyLineDiscounts($prepared_items, $line_discounts);
             $total_amount = $gross_amount - $discount_amount;
         }
     }
@@ -439,12 +495,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             txnRespond(400, $ve['message'], ['reason' => $ve['reason']]);
         }
         $voucher_discount = $ve['discount_amount'];
-        foreach ($prepared_items as &$pi) {
-            $share = $ve['line_discounts'][$pi['cart_index']] ?? 0;
-            $pi['discount_amount'] += $share;
-            $pi['subtotal'] -= $share;
-        }
-        unset($pi);
+        promoApplyLineDiscounts($prepared_items, $ve['line_discounts'] ?? []);
         $discount_amount += $voucher_discount;
         $total_amount = $gross_amount - $discount_amount;
         $voucher_applied = ['voucher_id' => $ve['voucher_id'], 'voucher_name' => $ve['voucher_name'], 'code' => $ve['code'], 'discount_amount' => $voucher_discount];
@@ -461,6 +512,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         unset($pi);
         $discount_amount += $manual_discount;
         $total_amount = $gross_amount - $discount_amount;
+    }
+
+    // Sanity: discounts can never make a saved line negative (A2-008).
+    foreach ($prepared_items as $pi) {
+        if ($pi['subtotal'] < 0) {
+            error_log('createTransaction: negative line subtotal for menu ' . $pi['menu_id'] . ' (cart_index ' . $pi['cart_index'] . ')');
+            txnRespond(500, 'Perhitungan transaksi tidak konsisten. Coba lagi atau hubungi admin.');
+        }
     }
 
         // --- Payment breakdown (cash / qris) ---

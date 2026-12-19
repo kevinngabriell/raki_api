@@ -30,6 +30,8 @@ try {
             $company_id = $_GET['company_id'] ?? null;
             $start_date = $_GET['start_date'] ?? null;
             $end_date   = $_GET['end_date']   ?? null;
+            // A3-003: outlet access check; "all outlets" (no company_id) is Owner only.
+            $company_id = weeklyReportAuthorize($conn, $decoded, is_string($company_id) ? $company_id : null, is_string($start_date) ? $start_date : null, is_string($end_date) ? $end_date : null);
             getWeeklyReport($conn, $schema, $company_id, $start_date, $end_date);
             break;
 

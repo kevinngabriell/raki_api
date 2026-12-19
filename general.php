@@ -6,6 +6,8 @@ require_once __DIR__ . '/core/Response.php';
 require_once __DIR__ . '/core/RequestLogger.php';
 require_once __DIR__ . '/core/ObjectStorage.php';
 require_once __DIR__ . '/core/Access.php';
+require_once __DIR__ . '/core/Auth.php';
+require_once __DIR__ . '/core/RateLimiter.php';
 
 $isCli = php_sapi_name() === 'cli';
 
@@ -249,7 +251,9 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu'): array {
             throw new ApiException('ERR_COMMON_007', 400, 'Image cannot be processed');
         }
 
-        $base  = $bucket . '/' . date('Y-m') . '/' . bin2hex(random_bytes(16));
+        // S3_KEY_PREFIX puts every Raki object in one folder of the (shared) bucket, e.g. "raki". media.php only serves that folder.
+        $prefix = trim((string)($_ENV['S3_KEY_PREFIX'] ?? ''), '/');
+        $base  = ($prefix !== '' ? $prefix . '/' : '') . $bucket . '/' . date('Y-m') . '/' . bin2hex(random_bytes(16));
         $imageKey = $base . '.' . $ok[$mime];
         $thumbKey = $base . '_thumb.webp';
 
@@ -454,27 +458,44 @@ function requireAuth(): object {
 /**
  * A user who was set to nonaktif while logged in loses the session on the next request:
  * 401 with details.reason = "inactive" (the apps clear the token and return to Login).
+ * Also rejects tokens issued before the user's last password reset/change (details.reason = "revoked", A1-005),
+ * tokens that are not session tokens (reset tokens), and tokens of users that no longer exist.
  */
 function requireActiveAccount(object $decoded): void {
     $username = (string)($decoded->username ?? '');
-    if ($username === '' || !class_exists('DB')) {
+    if ($username === '' || isset($decoded->purpose)) {
+        Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
+    }
+    if (!class_exists('DB')) {
         return;
     }
     require_once __DIR__ . '/account/account_rules.php';
 
-    $coreSchema = $_ENV['MOVIRA_CORE_SCHEMA'] ?? '';
-    $appId = ACCOUNT_RAKI_APP_ID;
-    $stmt = DB::conn()->prepare("SELECT account_status FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
-    if (!$stmt) {
-        return;
+    $row = authLoadAccount(DB::conn(), $username);
+    if ($row === null) {
+        Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
     }
-    $stmt->bind_param('ss', $username, $appId);
-    $stmt->execute();
-    $row = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
 
-    if ($row && accountIsNonaktif($row['account_status'] ?? null)) {
+    if (accountIsNonaktif($row['account_status'] ?? null)) {
         Response::error('ERR_AUTH_002', 'Akun kamu nonaktif. Hubungi admin RAKI.', 401, ['reason' => 'inactive']);
+    }
+    if (authTokenRevoked($decoded, $row)) {
+        Response::error('ERR_AUTH_002', 'Sesi sudah berakhir. Silakan login ulang.', 401, ['reason' => 'revoked']);
+    }
+}
+
+/**
+ * Guard for cron endpoints that can also be hit over HTTP: CRON_SECRET via the X-Cron-Secret header (preferred, it stays out of
+ * access logs) or the legacy ?secret= query. Answers 403 on a missing/wrong secret, and when CRON_SECRET is not configured.
+ */
+function requireCronSecret(): void {
+    $secret   = (string)($_ENV['CRON_SECRET'] ?? '');
+    $provided = (string)($_SERVER['HTTP_X_CRON_SECRET'] ?? ($_GET['secret'] ?? ''));
+    if ($secret === '' || !hash_equals($secret, $provided)) {
+        http_response_code(403);
+        header('Content-Type: application/json');
+        echo json_encode(['status_code' => 403, 'status_message' => 'Forbidden.']);
+        exit;
     }
 }
 

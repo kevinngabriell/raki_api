@@ -15,8 +15,6 @@ require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 require_once '../sso/MoviraSso.php';
 
-use Firebase\JWT\JWT;
-
 function sso_login($conn, $input){
     $conn = DB::conn();
 
@@ -59,18 +57,8 @@ function sso_login($conn, $input){
         jsonResponse(403, $blockedMessage);
     }
 
-    $issuedAt       = time();
-    $expirationTime = $issuedAt + 8 * 60 * 60; // 8 jam — same as login.php
-
-    $payload = [
-        'iat' => $issuedAt,
-        'exp' => $expirationTime,
-        'username' => $row['username'],
-        'company_id' => $row['company_id'],
-        'role' => $row['app_role_id']
-    ];
-
-    $jwt = JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256');
+    [$jwt, $payload] = authIssueToken($row['username'], $row['company_id'], $row['app_role_id']);
+    $expirationTime = $payload['exp'];
 
     RequestLogger::setActor([
         'username'   => $row['username'],

@@ -8,10 +8,11 @@ require_once '../notification/notification.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 
-use Firebase\JWT\JWT;
-
 const RAKI_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
 const OTP_MAX_ATTEMPTS = 5;
+const OTP_REQUESTS_PER_IP = 10;      // OTP requests per IP per hour
+const OTP_VERIFY_FAILS_PER_PHONE = 10; // wrong codes per phone number per 15 minutes (spans several OTPs)
+const OTP_VERIFY_FAILS_PER_IP = 30;
 
 function createOTP($conn, $input)
 {
@@ -19,9 +20,12 @@ function createOTP($conn, $input)
     $appId = RAKI_APP_ID;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $phone_number = $input['phone_number'] ?? null;
+    $phone_number = is_array($input) ? ($input['phone_number'] ?? null) : null;
 
-    if (!$phone_number) {
+    // A1-004: every request costs a WhatsApp message, so cap them per IP (the per-number cooldown below stays).
+    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('otp_request_ip', getUserIP()), OTP_REQUESTS_PER_IP, 3600));
+
+    if (!$phone_number || !is_string($phone_number)) {
         logApiError($conn, [
             'error_level'   => 'warning',
             'http_status'   => 400,
@@ -136,10 +140,29 @@ function createOTP($conn, $input)
     $text = "Kode otp Login RAKI Anda: $otp\nBerlaku selama 5 menit.";
     $waResult = sendWhatsAppText($picContact, $text);
 
+    // A1-002: the gateway answer (which can echo the message body, i.e. the OTP) never leaves the server.
+    if (empty($waResult['success'])) {
+        // Nothing reached the user: drop the code so they don't wait out the cooldown for a message they never got.
+        $stmt = $conn->prepare("DELETE FROM {$coreSchema}.otp_codes WHERE otp_id = ?");
+        $stmt->bind_param('s', $otp_id);
+        $stmt->execute();
+        $stmt->close();
+
+        logApiError($conn, [
+            'error_level'   => 'error',
+            'http_status'   => 502,
+            'endpoint'      => '/account/otp.php',
+            'method'        => 'POST',
+            'error_message' => 'WhatsApp send failed: ' . ($waResult['error'] ?? ('HTTP ' . ($waResult['httpCode'] ?? '?'))),
+            'user_identifier' => $username,
+        ]);
+        jsonResponse(502, 'Failed to send the OTP over WhatsApp', ['reason' => 'wa_failed']);
+    }
+
     jsonResponse(200, 'OTP sent', [
-        'phone_number' => $picContact,
+        'phone_number' => $picContact,   // the number the caller just sent, as stored; never gateway data
         'expire_at'    => $expire_at,
-        'wa_status'    => $waResult
+        'wa_status'    => 'sent',
     ]);
 }
 
@@ -149,12 +172,26 @@ function validateOTP($conn, $input)
     $appId = RAKI_APP_ID;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $phone_number = $input['phone_number'] ?? null;
-    $otp          = $input['otp'] ?? null;
+    $phone_number = is_array($input) ? ($input['phone_number'] ?? null) : null;
+    $otp          = is_array($input) ? ($input['otp'] ?? null) : null;
 
-    if (!$phone_number || !$otp) {
+    if (!$phone_number || !$otp || !is_string($phone_number) || !is_scalar($otp)) {
         jsonResponse(400, 'Phone number and OTP are required');
     }
+
+    // A1-004: wrong codes are counted per phone number (across OTPs, so requesting a new code does not reset it) and per IP.
+    $phoneKey = RateLimiter::key('otp_verify_phone', $phone_number);
+    $ipKey    = RateLimiter::key('otp_verify_ip', getUserIP());
+    RateLimiter::enforce(max(
+        RateLimiter::blocked($phoneKey, OTP_VERIFY_FAILS_PER_PHONE, 900),
+        RateLimiter::blocked($ipKey, OTP_VERIFY_FAILS_PER_IP, 900)
+    ));
+    $otpFail = function () use ($phoneKey, $ipKey): void {
+        RateLimiter::enforce(max(
+            RateLimiter::hit($phoneKey, OTP_VERIFY_FAILS_PER_PHONE, 900),
+            RateLimiter::hit($ipKey, OTP_VERIFY_FAILS_PER_IP, 900)
+        ));
+    };
 
     $stmt = $conn->prepare("SELECT username, company_id, app_role_id, account_status, phone_number, phone_e164
                             FROM {$coreSchema}.app_user
@@ -189,6 +226,7 @@ function validateOTP($conn, $input)
     $stmt->close();
 
     if (!$otp_result || $otp_result->num_rows !== 1) {
+        $otpFail();
         jsonResponse(400, 'Invalid OTP');
     }
 
@@ -203,12 +241,18 @@ function validateOTP($conn, $input)
         jsonResponse(423, 'Too many failed OTP attempts. Please request a new OTP.');
     }
 
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET attempt_count = attempt_count + 1 WHERE otp_id = ?");
+    // Atomic: concurrent guesses cannot all slip under the attempt limit (A1-011).
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET attempt_count = attempt_count + 1 WHERE otp_id = ? AND attempt_count < max_attempts");
     $stmt->bind_param('s', $otp_row['otp_id']);
     $stmt->execute();
+    $claimed = $stmt->affected_rows === 1;
     $stmt->close();
+    if (!$claimed) {
+        jsonResponse(423, 'Too many failed OTP attempts. Please request a new OTP.');
+    }
 
     if (!hash_equals($otp_row['otp_hash'], otpHash((string)$otp))) {
+        $otpFail();
         jsonResponse(400, 'Invalid OTP');
     }
 
@@ -216,28 +260,25 @@ function validateOTP($conn, $input)
         jsonResponse(400, 'OTP expired');
     }
 
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE otp_id = ? LIMIT 1");
+    // Single use, atomically: two parallel requests with the same valid code cannot both log in.
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE otp_id = ? AND used_at IS NULL");
     $stmt->bind_param('s', $otp_row['otp_id']);
     $stmt->execute();
+    $consumed = $stmt->affected_rows === 1;
     $stmt->close();
+    if (!$consumed) {
+        jsonResponse(400, 'Invalid OTP');
+    }
+    RateLimiter::clear($phoneKey);
 
     $blockedMessage = accountStatusBlockMessage($user['account_status'] ?? null, !empty($user['company_id']));
     if ($blockedMessage !== null) {
         jsonResponse(403, $blockedMessage);
     }
 
-    $issuedAt       = time();
-    $expirationTime = $issuedAt + 30 * 24 * 60 * 60;
-
-    $payload = [
-        'iat'        => $issuedAt,
-        'exp'        => $expirationTime,
-        'username'   => $username,
-        'company_id' => $company_id,
-        'role'       => $role
-    ];
-
-    $jwt = JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256');
+    // A1-008: same 8-hour token as login.php (it used to be 30 days); the app keeps the session alive through refresh.php.
+    [$jwt, $payload] = authIssueToken($username, $company_id, $role);
+    $expirationTime = $payload['exp'];
 
     RequestLogger::setActor([
         'username'   => $username,

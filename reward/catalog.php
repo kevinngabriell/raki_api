@@ -248,6 +248,16 @@ function deleteCatalog($conn, $schema, $reward_id, $company_id) {
     }
     $checkStmt->close();
 
+    // A2-005: a reward that has been redeemed keeps its history; switch it off instead of deleting it.
+    $usedStmt = $conn->prepare("SELECT 1 FROM {$schema}.reward_redemption WHERE reward_id = ? LIMIT 1");
+    $usedStmt->bind_param('s', $reward_id);
+    $usedStmt->execute();
+    $used = (bool)$usedStmt->get_result()->fetch_row();
+    $usedStmt->close();
+    if ($used) {
+        jsonResponse(409, 'Reward ini sudah pernah ditukar, jadi tidak bisa dihapus. Nonaktifkan saja.', ['reason' => 'has_redemptions']);
+    }
+
     $deleteStmt = $conn->prepare(
         "DELETE FROM {$schema}.reward_catalog WHERE reward_id = ? AND company_id = ?"
     );
@@ -286,14 +296,17 @@ try {
             }
             break;
         case 'POST':
+            requireManager($decoded); // A2-005: changing the reward catalog is a manager action
             $input = json_decode(file_get_contents('php://input'), true);
             createCatalog($conn, $schema, $input, $token_username, $token_company);
             break;
         case 'PUT':
+            requireManager($decoded);
             $input = json_decode(file_get_contents('php://input'), true);
             updateCatalog($conn, $schema, $input, $token_username, $token_company);
             break;
         case 'DELETE':
+            requireManager($decoded);
             $reward_id = $_GET['reward_id'] ?? null;
             deleteCatalog($conn, $schema, $reward_id, $token_company);
             break;

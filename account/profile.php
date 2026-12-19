@@ -7,7 +7,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 
-use Firebase\JWT\JWT;
 
 function getUserProfile($conn, $username) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
@@ -73,8 +72,12 @@ function updateUserProfile($conn, $decoded, $input) {
         if (!is_string($password) || $password === '') {
             jsonResponse(400, 'Password saat ini wajib diisi untuk mengubah username, email, atau nomor HP.');
         }
+        // A1-004: current_password is a password oracle (403 vs 200): lock it out like login.
+        $pwKey = RateLimiter::key('profile_pw', $tokenUsername);
+        RateLimiter::enforce(RateLimiter::blocked($pwKey, 5, 900));
         // login.php escapes the password before password_verify(), so it is checked the same way.
         if (!password_verify(mysqli_real_escape_string($conn, $password), $current['password'])) {
+            RateLimiter::enforce(RateLimiter::hit($pwKey, 5, 900));
             logApiError($conn, [
                 'error_level'     => 'warning',
                 'http_status'     => 403,
@@ -86,6 +89,7 @@ function updateUserProfile($conn, $decoded, $input) {
             // 403, not 401: the token is fine, and 401 would sign the app out.
             jsonResponse(403, 'Password saat ini salah');
         }
+        RateLimiter::clear($pwKey);
     }
 
     if (isset($changes['username'])) {
@@ -135,16 +139,10 @@ function updateUserProfile($conn, $decoded, $input) {
     $response = ['changed' => array_keys($changes)];
 
     if (isset($changes['username'])) {
-        // Same claims and the same expiry as the token being replaced.
-        $payload = [
-            'iat'        => time(),
-            'exp'        => $decoded->exp,
-            'username'   => $changes['username'],
-            'company_id' => $decoded->company_id ?? null,
-            'role'       => $decoded->role ?? null,
-        ];
-        $response['token']      = JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256');
-        $response['expires_in'] = $decoded->exp;
+        // New username, same company/role, and the same session start so the 30-day cap of the login still applies.
+        [$newJwt, $newPayload] = authIssueToken($changes['username'], $decoded->company_id ?? null, $decoded->role ?? null, (int)($decoded->ses ?? $decoded->iat ?? time()));
+        $response['token']      = $newJwt;
+        $response['expires_in'] = $newPayload['exp'];
     }
 
     $stmt = $conn->prepare("SELECT user_id, username, account_status, app_id, app_role_id, company_id,

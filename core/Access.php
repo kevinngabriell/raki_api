@@ -8,6 +8,12 @@
 const ACCESS_ROLE_OWNER = 'app_role6902bbb67a429';
 const ACCESS_ROLE_MITRA = 'app_role6902bc0633f27';
 const ACCESS_ROLE_ABANG = 'app_role6902bc0cbb991';
+// Pusat (head office): the only company a supply order may be addressed to. Same default as the dashboard's
+// NEXT_PUBLIC_PUSAT_COMPANY_ID; if production overrides that, set PUSAT_COMPANY_ID in the API .env to the same value (A3-006).
+function accessPusatCompanyId(): string {
+    $v = trim((string)($_ENV['PUSAT_COMPANY_ID'] ?? ''));
+    return $v !== '' ? $v : 'company6902bb9927d0a';
+}
 // Test company, kept out of every "all outlets" list.
 const ACCESS_DEV_COMPANY_ID = 'company691b31b41ea7b';
 
@@ -60,6 +66,41 @@ function requireCompanyAccess(mysqli $conn, object $decoded, ?string $companyId)
         jsonResponse(403, 'Kamu tidak punya akses ke outlet ini');
     }
     return $companyId;
+}
+
+/**
+ * Resolves the (company_id, username) a "driver" endpoint should read. Both default to the token. Asking for somebody else's
+ * data needs a manager role, access to that outlet, and the user must really belong to that outlet (A2-009).
+ * Returns [company_id, username].
+ */
+function requireOwnOrManagedUser(mysqli $conn, object $decoded, ?string $companyId, ?string $username): array {
+    $ownCompany = (string)($decoded->company_id ?? '');
+    $ownUser    = (string)($decoded->username ?? '');
+    $companyId  = trim((string)$companyId) !== '' ? trim((string)$companyId) : $ownCompany;
+    $username   = trim((string)$username) !== '' ? trim((string)$username) : $ownUser;
+
+    if ($companyId === '' || $username === '') {
+        jsonResponse(400, 'company_id and username are required');
+    }
+    if ($companyId === $ownCompany && $username === $ownUser) {
+        return [$companyId, $username];
+    }
+    if (!accessIsManager($decoded)) {
+        jsonResponse(403, 'Kamu hanya bisa melihat data milikmu sendiri');
+    }
+    requireCompanyAccess($conn, $decoded, $companyId);
+
+    $core  = MOVIRA_CORE_SCHEMA;
+    $appId = ACCOUNT_RAKI_APP_ID;
+    $stmt = $conn->prepare("SELECT 1 FROM {$core}.app_user WHERE username = ? AND company_id = ? AND app_id = ? LIMIT 1");
+    $stmt->bind_param('sss', $username, $companyId, $appId);
+    $stmt->execute();
+    $member = (bool)$stmt->get_result()->fetch_row();
+    $stmt->close();
+    if (!$member) {
+        jsonResponse(403, 'User ini bukan bagian dari outlet tersebut');
+    }
+    return [$companyId, $username];
 }
 
 /** Answers 403 unless the user is an Owner or Mitra. */

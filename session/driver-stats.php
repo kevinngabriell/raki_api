@@ -186,11 +186,7 @@ if ($method !== 'GET') {
     jsonResponse(405, 'Method Not Allowed');
 }
 
-$company_id = $_GET['company_id'] ?? $decoded->company_id ?? null;
-$username   = $_GET['username']   ?? $decoded->username   ?? null;
-
-if (!$company_id || !$username) {
-    jsonResponse(400, 'company_id and username are required');
-}
+// A2-009: own stats by default; another driver's only for a manager of that outlet.
+[$company_id, $username] = requireOwnOrManagedUser($conn, $decoded, $_GET['company_id'] ?? null, $_GET['username'] ?? null);
 
 getDriverStats($conn, $schema, $company_id, $username);

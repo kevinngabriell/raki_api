@@ -50,7 +50,7 @@ Apply the SQL files under `migrations/` (including the `v1.2.0/` subfolder and `
 | `JWT_SECRET` | Secret used to sign/verify auth JWTs | *(no default — set this)* |
 | `OTP_PEPPER` | HMAC pepper for hashing OTP codes | *(no default — set this; OTP flows throw if unset)* |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated list of allowed CORS origins | `http://localhost:3000` |
-| `CRON_SECRET` | Shared secret for the scheduled cron endpoints (WA recap, weekly report) | *(set this)* |
+| `CRON_SECRET` | Shared secret for the scheduled cron endpoints (WA recap, weekly report). Also required, in `X-Cron-Secret` (or `?secret=`), for `notification/notification.php` over HTTP | *(set this)* |
 | `MENU_MANAGER_ROLE_IDS` | Comma-separated role ids allowed to manage menu/category/package | `app_role6902bbb67a429` |
 | `MOVIRA_SSO_PUBLIC_KEY_PATH` | Path to the Movira Core SSO public key, for verifying SSO assertions | — |
 | `MOVIRA_SSO_ISSUER` | Expected issuer claim on Movira SSO assertions | — |
@@ -69,9 +69,11 @@ Apply the SQL files under `migrations/` (including the `v1.2.0/` subfolder and `
 | `S3_BUCKET` | S3 bucket name | — |
 | `S3_ACCESS_KEY_ID` | S3 access key | — |
 | `S3_SECRET_ACCESS_KEY` | S3 secret key | — |
-| `S3_PUBLIC_BASE_URL` | Public base URL used to build served image URLs | — |
+| `S3_PUBLIC_BASE_URL` | Base URL used to build served image URLs. On R2: `https://getmovira.com/raki-api/media.php?key=` (locally `http://127.0.0.1:8082/media.php?key=`) | — |
 | `S3_PREVIOUS_PUBLIC_BASE_URLS` | Previous public base URL(s), comma-separated, kept so old stored image URLs still resolve/delete correctly | — |
-| `S3_OBJECT_ACL` | ACL applied to uploaded objects | `public-read` |
+| `S3_OBJECT_ACL` | ACL applied to uploaded objects. Use `none` for Cloudflare R2 (private bucket, served through `media.php`) | `public-read` |
+| `S3_KEY_PREFIX` | Prefix for every object key (`raki` on R2). `media.php` only serves keys under this prefix | — |
+| `PUSAT_COMPANY_ID` | Company that receives supply orders (`supply/order.php`) | `company6902bb9927d0a` |
 | `IMAGE_MAX_BYTES` | Max upload size for menu images, in bytes | `10485760` (10 MB) |
 | `IMAGE_MAX_SIDE_PX` | Max width/height accepted for an uploaded image, in pixels | `4000` |
 

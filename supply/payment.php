@@ -17,7 +17,8 @@ $proofUrl = $proofThumb = null;
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') jsonResponse(405, 'Method Not Allowed');
-    requireManager($decoded);
+    // A3-005: only pusat (Owner) confirms money coming in. A Mitra owes the bill, so they must not be able to settle it themselves.
+    requireOwner($decoded);
     rejectOversizedBody();
 
     $in = !empty($_POST) ? $_POST : (json_decode(file_get_contents('php://input'), true) ?? []);
@@ -38,7 +39,7 @@ try {
     $order = $stmt->get_result()->fetch_assoc();
     $stmt->close();
     $mine = accessCompanyIds($conn, $decoded);
-    if (!$order || (!in_array($order['from_company_id'], $mine, true) && !in_array($order['to_company_id'], $mine, true))) {
+    if (!$order || !in_array($order['to_company_id'], $mine, true)) {
         jsonResponse(404, 'Supply order not found');
     }
     if ($order['status'] !== 'completed' || !accessCompanyIsMitra($conn, $order['from_company_id'])) {

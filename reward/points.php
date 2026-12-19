@@ -49,8 +49,16 @@ function getUserPoints($conn, $schema, $user_id, $company_id) {
     ]);
 }
 
-function addPoints($conn, $schema, $input, $actor_username) {
+const REWARD_MAX_ADJUSTMENT = 10000; // largest manual +/- adjustment in a single call
+
+function addPoints($conn, $schema, $input, object $decoded) {
+    $actor_username = (string)$decoded->username;
     $coreSchema = MOVIRA_CORE_SCHEMA;
+    // A2-004: manual point adjustment is a manager action, limited to the manager's own outlets.
+    requireManager($decoded);
+    if (!is_array($input)) {
+        jsonResponse(400, 'Invalid JSON body');
+    }
     $target_user_id = $input['user_id']  ?? null;
     $company_id     = $input['company_id'] ?? null;
     $points         = isset($input['points']) ? (int)$input['points'] : null;
@@ -63,15 +71,32 @@ function addPoints($conn, $schema, $input, $actor_username) {
     if ($points === 0) {
         jsonResponse(400, 'points cannot be zero');
     }
+    if (abs($points) > REWARD_MAX_ADJUSTMENT) {
+        jsonResponse(400, 'points must be between -' . REWARD_MAX_ADJUSTMENT . ' and ' . REWARD_MAX_ADJUSTMENT);
+    }
+    $company_id = requireCompanyAccess($conn, $decoded, (string)$company_id);
 
-    $stmt = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE user_id = ? LIMIT 1");
-    $stmt->bind_param('s', $target_user_id);
+    // The user must belong to that outlet.
+    $stmt = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE user_id = ? AND company_id = ? LIMIT 1");
+    $stmt->bind_param('ss', $target_user_id, $company_id);
     $stmt->execute();
     $check = $stmt->get_result();
     $stmt->close();
 
     if ($check->num_rows === 0) {
-        jsonResponse(404, 'User not found');
+        jsonResponse(404, 'User not found in this outlet');
+    }
+
+    // A deduction can never push the balance below zero.
+    if ($points < 0) {
+        $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) AS balance FROM {$schema}.member_point_ledger WHERE user_id = ? AND company_id = ?");
+        $stmt->bind_param('ss', $target_user_id, $company_id);
+        $stmt->execute();
+        $balanceNow = (int)$stmt->get_result()->fetch_assoc()['balance'];
+        $stmt->close();
+        if ($balanceNow + $points < 0) {
+            jsonResponse(409, 'Saldo poin tidak cukup untuk pengurangan ini', ['balance' => $balanceNow]);
+        }
     }
 
     $ledger_id = 'ledger' . uniqid();
@@ -129,7 +154,7 @@ try {
 
         case 'POST':
             $input = json_decode(file_get_contents('php://input'), true);
-            addPoints($conn, $schema, $input, $token_username);
+            addPoints($conn, $schema, $input, $decoded);
             break;
 
         default:

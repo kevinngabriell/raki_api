@@ -51,7 +51,7 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
     $now = getCurrentDateTimeJakarta();
 
     $insert_stmt = $conn->prepare("INSERT INTO {$schema}.supplier (supplier_id, supplier_name, contact_person, phone, email, address, company_id, is_active, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    $insert_stmt->bind_param('ssssssiiss', $supplier_id, $supplier_name, $contact_person, $phone, $email, $address, $company_id, $is_active, $now, $token_username);
+    $insert_stmt->bind_param('sssssssiss', $supplier_id, $supplier_name, $contact_person, $phone, $email, $address, $company_id, $is_active, $now, $token_username);
 
     if ($insert_stmt->execute()) {
         $insert_stmt->close();

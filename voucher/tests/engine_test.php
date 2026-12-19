@@ -44,5 +44,31 @@ check('past sale rejected by default', promoEvaluateOne($pct, $lines, $info, $pa
 check('past sale allowed for managers', promoEvaluateOne($pct, $lines, $info, $past + ['allow_past' => true])['applicable'], true);
 check('largest promo wins', promoEvaluate([$pct, $per], $lines, $info, $ctx)['applied']['promo_type'], PROMO_TYPE_NOMINAL_OFF_PER_ITEM);
 
+// A2-008: a package is saved as one detail row per component menu sharing one cart_index. Its discount is split across them,
+// not applied in full to each (which used to make the rows sum to more than the discount and go negative).
+$rows = [
+    ['cart_index' => 0, 'subtotal' => 5000, 'discount_amount' => 0],   // package component 1
+    ['cart_index' => 0, 'subtotal' => 5000, 'discount_amount' => 0],   // package component 2
+    ['cart_index' => 1, 'subtotal' => 8000, 'discount_amount' => 0],   // plain menu line
+];
+promoApplyLineDiscounts($rows, [0 => 10000, 1 => 2000]);
+check('package voucher 100%: rows sum to the discount', $rows[0]['discount_amount'] + $rows[1]['discount_amount'], 10000);
+check('package voucher 100%: no negative subtotal', min($rows[0]['subtotal'], $rows[1]['subtotal']) >= 0, true);
+check('package voucher 100%: each component fully discounted', [$rows[0]['subtotal'], $rows[1]['subtotal']], [0, 0]);
+check('plain line gets its own share', [$rows[2]['discount_amount'], $rows[2]['subtotal']], [2000, 6000]);
+$odd = [['cart_index' => 0, 'subtotal' => 3333, 'discount_amount' => 0], ['cart_index' => 0, 'subtotal' => 3334, 'discount_amount' => 0]];
+promoApplyLineDiscounts($odd, [0 => 1001]);
+check('odd split keeps the exact total', $odd[0]['discount_amount'] + $odd[1]['discount_amount'], 1001);
+$zero = [['cart_index' => 0, 'subtotal' => 0, 'discount_amount' => 0]];
+promoApplyLineDiscounts($zero, [0 => 500]);
+check('zero-value line is left alone (no division by zero)', $zero[0]['discount_amount'], 0);
+
+// A2-006: an unreadable sale date must not skip the validity window.
+$mysqli = (new ReflectionClass('mysqli'))->newInstanceWithoutConstructor();
+$voucher = ['is_active' => 1, 'is_archived' => 0, 'start_date' => '2026-10-01', 'end_date' => '2026-10-31'];
+check('null sale date rejected', voucherEvaluate($mysqli, 'raki', $voucher, 'c', null, [], [], null)['reason'], 'invalid_date');
+check('sale date after end rejected', voucherEvaluate($mysqli, 'raki', $voucher, 'c', null, [], [], '2026-11-02')['reason'], 'expired');
+check('sale date before start rejected', voucherEvaluate($mysqli, 'raki', $voucher, 'c', null, [], [], '2026-09-30')['reason'], 'not_started');
+
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

@@ -87,9 +87,36 @@ final class ObjectStorage
         }
     }
 
+    /**
+     * Isi objek, atau null kalau tidak ada. Dipakai media.php (proxy) karena bucket tidak dibuka publik.
+     */
+    public function get(string $key): ?string
+    {
+        $status = $this->request('GET', $key, '', [], $body);
+        if ($status === 404) {
+            return null;
+        }
+        if ($status < 200 || $status >= 300) {
+            throw new RuntimeException("Object storage GET $key failed (HTTP $status): " . substr((string)$body, 0, 300));
+        }
+        return (string)$body;
+    }
+
+    /**
+     * Base URL yang berakhiran "=" (mis. https://api/media.php?key=) membuat URL berbentuk query string:
+     * key dikodekan penuh. Base lainnya: URL path biasa, key dikodekan per segmen.
+     */
     public function publicUrl(string $key): string
     {
+        if ($this->usesQueryKey()) {
+            return $this->publicBaseUrl . rawurlencode($key);
+        }
         return $this->publicBaseUrl . '/' . implode('/', array_map('rawurlencode', explode('/', $key)));
+    }
+
+    private function usesQueryKey(): bool
+    {
+        return str_ends_with($this->publicBaseUrl, '=');
     }
 
     /** Object key for a URL that lives in this bucket, null for anything else (e.g. legacy local-disk URLs). */
@@ -99,6 +126,13 @@ final class ObjectStorage
             return null;
         }
         foreach (array_merge([$this->publicBaseUrl], $this->previousBaseUrls) as $base) {
+            if (str_ends_with($base, '=')) {
+                if (str_starts_with($url, $base)) {
+                    $key = rawurldecode(substr($url, strlen($base)));
+                    return $key === '' ? null : $key;
+                }
+                continue;
+            }
             $prefix = $base . '/';
             if (str_starts_with($url, $prefix)) {
                 $key = implode('/', array_map('rawurldecode', explode('/', substr($url, strlen($prefix)))));

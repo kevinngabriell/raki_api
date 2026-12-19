@@ -10,6 +10,19 @@ require_once __DIR__ . '/account_rules.php';
 use Firebase\JWT\JWT;
 
 const RAKI_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
+const LOGIN_MAX_FAILS_PER_USER = 5;
+const LOGIN_MAX_FAILS_PER_IP   = 30;
+const LOGIN_WINDOW_SECONDS     = 15 * 60;
+
+/** Counts one failed login against the account and the IP; answers 429 if that tipped it over. */
+function loginRegisterFailure(string $userKey, string $ipKey): void {
+    $a = RateLimiter::hit($userKey, LOGIN_MAX_FAILS_PER_USER, LOGIN_WINDOW_SECONDS);
+    $b = RateLimiter::hit($ipKey, LOGIN_MAX_FAILS_PER_IP, LOGIN_WINDOW_SECONDS);
+    if (random_int(1, 200) === 1) {
+        RateLimiter::purge();
+    }
+    RateLimiter::enforce(max($a, $b));
+}
 
 function login($conn, $input){
     $coreSchema = MOVIRA_CORE_SCHEMA;
@@ -21,6 +34,14 @@ function login($conn, $input){
     if ($username === '' || $password === '') {
         jsonResponse(400, 'Username and password are required');
     }
+
+    // A1-004: lock out brute force per account (5 failures / 15 min) and per IP (30 failures / 15 min).
+    $userKey = RateLimiter::key('login_user', $username);
+    $ipKey   = RateLimiter::key('login_ip', getUserIP());
+    RateLimiter::enforce(max(
+        RateLimiter::blocked($userKey, LOGIN_MAX_FAILS_PER_USER, LOGIN_WINDOW_SECONDS),
+        RateLimiter::blocked($ipKey, LOGIN_MAX_FAILS_PER_IP, LOGIN_WINDOW_SECONDS)
+    ));
 
     $appId = RAKI_APP_ID;
     $stmt = $conn->prepare("SELECT user_id, username, password, company_id, app_role_id, account_status
@@ -52,6 +73,7 @@ function login($conn, $input){
             'error_message' => 'Invalid credentials',
             'user_identifier' => $username,
         ]);
+        loginRegisterFailure($userKey, $ipKey);
         jsonResponse(401, 'Invalid credentials');
     }
 
@@ -67,8 +89,10 @@ function login($conn, $input){
             'error_message' => 'Invalid credentials',
             'user_identifier' => $username,
         ]);
+        loginRegisterFailure($userKey, $ipKey);
         jsonResponse(401, 'Invalid credentials');
     }
+    RateLimiter::clear($userKey);
 
     $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null, !empty($row['company_id']));
     if ($blockedMessage !== null) {
@@ -83,21 +107,11 @@ function login($conn, $input){
         jsonResponse(403, $blockedMessage);
     }
 
-    $issuedAt       = time();
-    $expirationTime = $issuedAt + 8 * 60 * 60;
-
     $company_id = $row['company_id'];
     $role = $row['app_role_id'];
 
-    $payload = [
-        'iat' => $issuedAt,
-        'exp' => $expirationTime,
-        'username' => $username,
-        'company_id' => $company_id,
-        'role' => $role
-    ];
-
-    $jwt = JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256');
+    [$jwt, $payload] = authIssueToken($username, $company_id, $role);
+    $expirationTime = $payload['exp'];
 
     RequestLogger::setActor([
         'username'   => $username,

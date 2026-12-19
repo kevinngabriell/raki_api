@@ -12,6 +12,24 @@ require_once __DIR__ . '/../transaction/create-transaction.php';
 
 const POS_SYNC_MAX_BATCH = 50;
 
+// A2-007: a sale the server refuses (too old, voucher no longer valid, ...) has already been paid for. Keep its payload
+// in pos_sync_rejected so nothing is lost and someone can reconcile it by hand. Best effort: never breaks the sync reply.
+function posSyncQuarantine($conn, string $schema, ?string $clientId, ?string $companyId, ?string $username, $payload, string $reason): void {
+    try {
+        $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $clientId = $clientId !== null ? mb_substr($clientId, 0, 64) : null;
+        $reason = mb_substr($reason, 0, 255);
+        $stmt = $conn->prepare("INSERT INTO {$schema}.pos_sync_rejected (client_transaction_id, company_id, username, payload, reason, attempts, created_at, last_seen_at)
+                                VALUES (?, ?, ?, ?, ?, 1, NOW(), NOW())
+                                ON DUPLICATE KEY UPDATE attempts = attempts + 1, reason = VALUES(reason), last_seen_at = NOW()");
+        $stmt->bind_param('sssss', $clientId, $companyId, $username, $json, $reason);
+        $stmt->execute();
+        $stmt->close();
+    } catch (Throwable $e) {
+        error_log('pos_sync_rejected insert failed (run migrations/015_audit_and_quarantine.sql): ' . $e->getMessage());
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
@@ -49,10 +67,12 @@ try {
 
         if (!is_array($trx)) {
             $results[] = $row + ['status' => 'rejected', 'reason' => 'Transaksi tidak valid'];
+            posSyncQuarantine($conn, $schema, $clientId, $token_company, $token_username, $trx, 'Transaksi tidak valid');
             continue;
         }
         if (!isset($trx['occurred_at']) || trim((string)$trx['occurred_at']) === '') {
             $results[] = $row + ['status' => 'rejected', 'reason' => 'occurred_at wajib diisi untuk sinkronisasi'];
+            posSyncQuarantine($conn, $schema, $clientId, $token_company, $token_username, $trx, 'occurred_at wajib diisi untuk sinkronisasi');
             continue;
         }
 
@@ -82,7 +102,8 @@ try {
                     'stock_overrun' => (bool)($data['stock_overrun'] ?? false),
                 ];
             } elseif ($reply->status >= 400 && $reply->status < 500) {
-                $results[] = $row + ['status' => 'rejected', 'reason' => $reply->getMessage()] + array_intersect_key($reply->data, ['reason' => true]);
+                $results[] = $row + ['status' => 'rejected', 'reason' => $reply->getMessage(), 'quarantined' => true] + array_intersect_key($reply->data, ['reason' => true]);
+                posSyncQuarantine($conn, $schema, $clientId, $token_company, $token_username, $trx, $reply->getMessage());
             } else {
                 $results[] = $row + ['status' => 'error', 'reason' => 'Gagal menyimpan transaksi'];
             }
