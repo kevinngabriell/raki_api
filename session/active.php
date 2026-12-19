@@ -141,8 +141,8 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 switch ($method) {
     case 'GET':
-        $company_id = $_GET['company_id'] ?? null;
-        $username = $_GET['username'] ?? null;
+        // A2-009: own data by default; somebody else's only for a manager of that outlet.
+        [$company_id, $username] = requireOwnOrManagedUser($conn, $decoded, $_GET['company_id'] ?? null, $_GET['username'] ?? null);
         checkActiveSession($conn, $schema, $company_id, $username);
         break;
     default:

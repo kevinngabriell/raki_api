@@ -280,6 +280,9 @@ if (!in_array($_SERVER['REQUEST_METHOD'], ['GET', 'POST'], true)) {
 }
 
 $decoded = requireAuth();
+// A3-004: Owner only. No report of an outlet the caller cannot access, no "check" probe, and mail goes only to the caller.
+requireOwner($decoded);
+RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('weekly_report_user', (string)($decoded->username ?? '')), 20, 3600));
 
 // ── GET: debug / preview ──────────────────────────────────────────────────────
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -291,23 +294,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $recipient_name = $_GET['recipient_name'] ?? 'Preview';
     $mode           = $_GET['mode']           ?? 'data'; // 'data' | 'preview'
 
-    if ($mode === 'check') {
-        if ($company_id) {
-            $stmtCheck = $conn->prepare("SELECT company_id, MIN(transaction_date) AS first_trx, MAX(transaction_date) AS last_trx, COUNT(*) AS total_trx FROM {$schema}.`transaction` WHERE company_id = ? GROUP BY company_id ORDER BY last_trx DESC");
-            $stmtCheck->bind_param('s', $company_id);
-            $stmtCheck->execute();
-            $res = $stmtCheck->get_result();
-            $stmtCheck->close();
-        } else {
-            $stmtCheck = $conn->prepare("SELECT company_id, MIN(transaction_date) AS first_trx, MAX(transaction_date) AS last_trx, COUNT(*) AS total_trx FROM {$schema}.`transaction` GROUP BY company_id ORDER BY last_trx DESC");
-            $stmtCheck->execute();
-            $res = $stmtCheck->get_result();
-            $stmtCheck->close();
-        }
-        $rows = [];
-        while ($row = $res->fetch_assoc()) $rows[] = $row;
-        jsonResponse(200, 'OK', $rows);
-    }
+    $company_id = weeklyReportAuthorize($conn, $decoded, is_string($company_id) ? $company_id : null, is_string($start_date) ? $start_date : null, is_string($end_date) ? $end_date : null);
 
     $data = buildWeeklyReportData($conn, $schema, $company_id, $start_date, $end_date);
 
@@ -334,12 +321,23 @@ $company_id     = $input['company_id']     ?? null;
 $start_date     = $input['start_date']     ?? null;
 $end_date       = $input['end_date']       ?? null;
 
-if (empty($to)) {
-    jsonResponse(400, 'Missing required field: to.');
-}
-
 $conn   = DB::conn();
 $schema = DB_SCHEMA;
+
+$company_id = weeklyReportAuthorize($conn, $decoded, is_string($company_id) ? $company_id : null, is_string($start_date) ? $start_date : null, is_string($end_date) ? $end_date : null);
+
+// The client's `to` is ignored: the report only ever goes to the email address on the caller's own account.
+$stmtMail = $conn->prepare('SELECT email FROM ' . MOVIRA_CORE_SCHEMA . '.app_user WHERE username = ? AND app_id = ? LIMIT 1');
+$appIdMail = ACCOUNT_RAKI_APP_ID;
+$userMail  = (string)$decoded->username;
+$stmtMail->bind_param('ss', $userMail, $appIdMail);
+$stmtMail->execute();
+$to = trim((string)($stmtMail->get_result()->fetch_assoc()['email'] ?? ''));
+$stmtMail->close();
+if ($to === '' || !filter_var($to, FILTER_VALIDATE_EMAIL)) {
+    jsonResponse(422, 'Akun kamu belum punya email. Tambahkan email di profil dulu.');
+}
+$recipient_name = is_string($recipient_name) ? mb_substr($recipient_name, 0, 60) : 'Tim';
 
 $result = sendWeeklyReportEmail($conn, $schema, $to, $recipient_name, $company_id, $start_date, $end_date);
 

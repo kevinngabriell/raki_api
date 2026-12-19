@@ -76,44 +76,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-$decoded = requireAuth();
-
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    jsonResponse(405, 'Method Not Allowed. Use POST.');
-}
-
-$input = json_decode(file_get_contents('php://input'), true);
-
-if (json_last_error() !== JSON_ERROR_NONE || empty($input)) {
-    jsonResponse(400, 'Invalid JSON body.');
-}
-
-$to      = $input['to']       ?? null;
-$subject = $input['subject']  ?? null;
-$body    = $input['body']     ?? null;
-$altBody = $input['alt_body'] ?? '';
-
-if (empty($to) || empty($subject) || empty($body)) {
-    jsonResponse(400, 'Missing required fields: to, subject, body.');
-}
-
-$conn = DB::conn();
-$result = sendEmail($to, $subject, $body, $altBody);
-
-if ($result['success']) {
-    jsonResponse(200, 'Email sent successfully.');
-} else {
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/notification/email.php',
-        'method'          => 'POST',
-        'error_message'   => $result['error'] ?? 'Unknown SMTP error',
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => null,
-    ]);
-    jsonResponse(500, 'Failed to send email.');
-}
-
-exit;
-?>
+// A3-002: this used to let any signed-in user send any HTML to any address from the company SMTP account (an open mail
+// relay). Nothing in the dashboard calls it, so the HTTP entry point is gone. sendEmail() above stays for internal callers
+// (OTP / report mails), which build their own fixed content.
+RequestLogger::setOutcome(410);
+jsonResponse(410, 'Endpoint ini sudah dinonaktifkan.');

@@ -121,6 +121,9 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
     $total_items = 0;
     $prepared_items = [];
 
+    // A2-003: the price is the menu's price on the server. The device price only has to match it.
+    $stmtPrice = $conn->prepare("SELECT price FROM {$schema}.menu WHERE menu_id = ? AND is_active = 1 AND is_archived = 0 LIMIT 1");
+
     foreach ($items as $idx => $it) {
         if (!isset($it['menu_id']) || !isset($it['quantity']) || !isset($it['unit_price'])) {
             logApiError($conn, [
@@ -151,6 +154,21 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
             jsonResponse(400, "Invalid item values at index $idx.");
         }
 
+        $stmtPrice->bind_param('s', $menu_id);
+        $stmtPrice->execute();
+        $priceRow = $stmtPrice->get_result()->fetch_assoc();
+        if (!$priceRow) {
+            jsonResponse(400, "Menu tidak aktif atau tidak ditemukan: $menu_id");
+        }
+        if ((int)round((float)$priceRow['price']) !== $unit_price) {
+            jsonResponse(409, 'Harga berubah. Muat ulang menu lalu coba lagi.', [
+                'reason'       => 'price_changed',
+                'menu_id'      => $menu_id,
+                'server_price' => (int)round((float)$priceRow['price']),
+                'client_price' => $unit_price,
+            ]);
+        }
+
         $subtotal = $quantity * $unit_price;
         $total_amount += $subtotal;
         $total_items += $quantity;
@@ -162,6 +180,8 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
             'subtotal' => $subtotal,
         ];
     }
+
+    $stmtPrice->close();
 
     // 3) Prepare payments & validate sum
     $allowed_methods = ['cash', 'qris'];

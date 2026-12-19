@@ -39,7 +39,8 @@ function sendWhatsAppText($chatId, $text, $session = WAHA_SESSION) {
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_HTTPHEADER     => $headers,
         CURLOPT_POSTFIELDS     => json_encode($payload),
-        CURLOPT_TIMEOUT        => 10,
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT        => 6,
     ]);
 
     $responseBody = curl_exec($ch);
@@ -105,6 +106,9 @@ $hour      = (int) $now->format('G'); // 0-23
 if ($isHttp) {
     header('Content-Type: application/json');
 
+    // A3-001: this endpoint used to be open to the internet. Same guard as the other cron endpoints.
+    requireCronSecret();
+
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
         http_response_code(405);
         echo json_encode([
@@ -114,7 +118,8 @@ if ($isHttp) {
         exit;
     }
 
-    $isDebug = isset($_GET['debug']) && $_GET['debug'] == '1';
+    // ?debug=1 skips the Saturday-21:00 window; only outside production (A3-001).
+    $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
 
     if (!$isDebug && !($dayOfWeek === 6 && $hour === 21)) {
         http_response_code(403);
@@ -330,12 +335,11 @@ foreach ($targets as $target) {
         echo "[" . $now->format('Y-m-d H:i:s') . "] WA send [{$companyId}]: {$statusLabel}\n";
     }
 
+    // Never echo the PIC number or the raw gateway answer back to the caller (A3-001).
     $results[] = [
         'company_id'   => $companyId,
         'company_name' => $companyName,
-        'pic_contact'  => $picContact,
-        'success'      => $success,
-        'whatsapp'     => $waResult,
+        'success'      => (bool)$success,
     ];
 }
 

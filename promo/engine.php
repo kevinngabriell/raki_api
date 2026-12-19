@@ -102,6 +102,31 @@ function promoAllocate(int $discount, array $eligibleSubtotals): array {
     return $shares;
 }
 
+// Spreads per-cart-line discounts ([cart_index => amount]) over the detail rows. A package is saved as one row per component
+// menu, all with the same cart_index, so its discount must be split between them, not applied in full to each (A2-008).
+function promoApplyLineDiscounts(array &$items, array $lineDiscounts): void {
+    $rowsByLine = [];
+    foreach ($items as $i => $pi) {
+        $rowsByLine[$pi['cart_index']][] = $i;
+    }
+    foreach ($rowsByLine as $cart => $rowIdx) {
+        $share = (int)($lineDiscounts[$cart] ?? 0);
+        if ($share <= 0) {
+            continue;
+        }
+        $weights = array_map(fn($i) => max(0, (int)$items[$i]['subtotal']), $rowIdx);
+        if (array_sum($weights) <= 0) {
+            continue;
+        }
+        $parts = promoAllocate($share, $weights);
+        foreach ($rowIdx as $k => $i) {
+            $part = (int)($parts[$k] ?? 0);
+            $items[$i]['discount_amount'] += $part;
+            $items[$i]['subtotal'] -= $part;
+        }
+    }
+}
+
 function promoRejected(array $eval, string $reason, string $message): array {
     $eval['reason'] = $reason;
     $eval['message'] = $message;

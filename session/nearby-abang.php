@@ -11,10 +11,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-function maskDriver(string $raw): string {
-    $u = preg_replace('/\s+/', '', $raw);
-    if (strlen($u) <= 6) return 'Abang ' . $u;
-    return 'Abang ' . substr($u, 0, 4) . '****' . substr($u, -3);
+// A2-010: this endpoint is customer-facing (no login), so it must not identify anybody. The driver is shown as
+// "Abang" plus a short code that is stable for one session but cannot be traced back to a phone number or username,
+// positions are rounded to ~110 m, and only sessions that reported a position in the last NEARBY_FRESH_MINUTES appear.
+const NEARBY_FRESH_MINUTES = 30;
+const NEARBY_MAX_RESULTS   = 20;
+
+function nearbyOpaque(string $sessionId, int $len = 16): string {
+    return substr(hash_hmac('sha256', $sessionId, (string)($_ENV['JWT_SECRET'] ?? 'raki')), 0, $len);
 }
 
 function getNearbyAbang(mysqli $conn, string $schema, float $lat, float $lng, float $radius): void {
@@ -23,8 +27,6 @@ function getNearbyAbang(mysqli $conn, string $schema, float $lat, float $lng, fl
     $qSessions = "
         SELECT
             ws.session_id,
-            ws.user_id,
-            COALESCE(au.first_name, '') AS first_name,
             loc.latitude,
             loc.longitude,
             (6371 * acos(
@@ -42,16 +44,14 @@ function getNearbyAbang(mysqli $conn, string $schema, float $lat, float $lng, fl
                 SELECT session_id, MAX(created_at) AS max_at
                 FROM {$schema}.transaction
                 WHERE latitude IS NOT NULL AND longitude IS NOT NULL
+                  AND created_at >= DATE_SUB(NOW(), INTERVAL " . NEARBY_FRESH_MINUTES . " MINUTE)
                 GROUP BY session_id
             ) t2 ON t1.session_id = t2.session_id AND t1.created_at = t2.max_at
         ) loc ON loc.session_id = ws.session_id
-        LEFT JOIN {$coreSchema}.app_user au
-            ON au.username = ws.user_id
-            OR au.phone_number = ws.user_id
-            OR au.user_id = ws.user_id
         WHERE ws.status = 'active'
         HAVING distance_km <= ?
         ORDER BY distance_km ASC
+        LIMIT " . NEARBY_MAX_RESULTS . "
     ";
 
     $stmtSessions = $conn->prepare($qSessions);
@@ -79,10 +79,10 @@ function getNearbyAbang(mysqli $conn, string $schema, float $lat, float $lng, fl
         $sid = $row['session_id'];
         $sessionIds[] = $sid;
         $sessions[$sid] = [
-            'id'          => $sid,
-            'name'        => maskDriver($row['user_id']),
-            'lat'         => (float)$row['latitude'],
-            'lng'         => (float)$row['longitude'],
+            'id'          => nearbyOpaque($sid),
+            'name'        => 'Abang ' . strtoupper(nearbyOpaque($sid, 4)),
+            'lat'         => round((float)$row['latitude'], 3),
+            'lng'         => round((float)$row['longitude'], 3),
             'distance_km' => round((float)$row['distance_km'], 2),
             'stocks'      => [],
         ];
@@ -150,6 +150,9 @@ try {
     if ($method !== 'GET') {
         jsonResponse(405, 'Method Not Allowed');
     }
+
+    // Public endpoint with a heavy query: bound it per IP (30 requests / minute).
+    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('nearby_ip', getUserIP()), 30, 60));
 
     $lat    = isset($_GET['lat'])    ? (float)$_GET['lat']    : null;
     $lng    = isset($_GET['lng'])    ? (float)$_GET['lng']    : null;

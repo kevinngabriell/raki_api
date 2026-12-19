@@ -6,9 +6,14 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-function getCompanyDetails($conn, $company_id, $username){
-    $stmt = $conn->prepare("SELECT * FROM app_company WHERE company_id = ?");
-    $stmt->bind_param('s', $company_id);
+function getCompanyDetails($conn, $company_id, $username, object $decoded){
+    // A1-003: explicit columns, scoped to this app. company_code (the driver sign-up code) is for managers only.
+    $codeCol = accessIsManager($decoded) ? 'company_code, company_code_active,' : '';
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    $appId = ACCOUNT_RAKI_APP_ID;
+    $stmt = $conn->prepare("SELECT company_id, $codeCol company_name, city, app_id, status, created_at, updated_at, qris_image_url, pic_contact
+                            FROM {$coreSchema}.app_company WHERE company_id = ? AND app_id = ?");
+    $stmt->bind_param('ss', $company_id, $appId);
     $stmt->execute();
     $result = $stmt->get_result();
     $stmt->close();
@@ -51,7 +56,9 @@ try {
             if (!$company_id) {
                 jsonResponse(400, 'company_id is required');
             }
-            getCompanyDetails($conn, $company_id, $token_username);
+            // A1-003: Owner may read any RAKI outlet, everybody else only their own company.
+            $company_id = requireCompanyAccess($conn, $decoded, (string)$company_id);
+            getCompanyDetails($conn, $company_id, $token_username, $decoded);
             break;
         default:
             jsonResponse(405, 'Method Not Allowed');

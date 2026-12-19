@@ -65,8 +65,18 @@ function createOrderTransaction($conn, $schema, $input, $username){
 
     $from_company_id = $input['from_company_id'];
     $to_company_id   = $input['to_company_id'];
+    if (!is_string($from_company_id) || !is_string($to_company_id)) {
+        jsonResponse(400, 'from_company_id dan to_company_id harus berupa teks');
+    }
+    // A3-006: a driver (Abang) does not place supply orders, and an order is only ever addressed to pusat.
+    if (($GLOBALS['decoded']->role ?? '') === ACCESS_ROLE_ABANG) {
+        jsonResponse(403, 'Role ini tidak bisa membuat order supply');
+    }
     if (!in_array($from_company_id, accessCompanyIds($conn, $GLOBALS['decoded']), true)) {
         jsonResponse(403, 'Kamu tidak bisa memesan atas nama outlet ini');
+    }
+    if ($to_company_id !== accessPusatCompanyId() || $to_company_id === $from_company_id) {
+        jsonResponse(400, 'Order supply hanya bisa ditujukan ke pusat', ['reason' => 'invalid_destination']);
     }
     $notes           = isset($input['notes']) ? $input['notes'] : null;
     $now             = getCurrentDateTimeJakarta();
@@ -480,6 +490,10 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     $actor = $GLOBALS['decoded'];
     if (!$current || !supplyOrderVisible($conn, $actor, $current)) {
         jsonResponse(404, 'Supply order not found or you do not have permission to update it');
+    }
+    // A3-006: a driver (Abang) cannot mark an order received; that is what starts the bill for the Mitra.
+    if (($actor->role ?? '') === ACCESS_ROLE_ABANG) {
+        jsonResponse(403, 'Role ini tidak bisa mengubah status order supply');
     }
     // Pusat = the receiving company's Owner; the outlet is the ordering side.
     $isPusat = accessIsOwner($actor) && in_array($current['to_company_id'], accessCompanyIds($conn, $actor), true);

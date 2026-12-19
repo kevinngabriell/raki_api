@@ -250,6 +250,11 @@ function deleteUOM($conn, $schema, $uom_id, $token_username) {
     if ($result->num_rows > 0) {
         $stmt->close();
 
+        // A3-007: a unit that an ingredient still uses cannot go (it would turn into a bare FK error / 500).
+        if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient WHERE uom = ?", (string)$uom_id) > 0) {
+            jsonResponse(409, 'Satuan ini masih dipakai oleh bahan, jadi tidak bisa dihapus', ['reason' => 'in_use']);
+        }
+
         $stmt = $conn->prepare("DELETE FROM {$schema}.unit_of_measurement WHERE uom_id = ?");
         if (!$stmt) {
             jsonResponse(500, 'Database query error');
@@ -287,6 +292,10 @@ $token_username = null;
 if ($method !== 'GET') {
     $decoded = requireAuth();
     $token_username = $decoded->username;
+    // A3-007: units of measurement are global master data. Only a menu manager may change them.
+    if ($method !== 'OPTIONS' && !isMenuManager($decoded)) {
+        jsonResponse(403, 'Hanya Owner yang bisa mengubah satuan');
+    }
 }
 
 try {

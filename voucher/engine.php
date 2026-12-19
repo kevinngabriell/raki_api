@@ -125,10 +125,13 @@ function voucherEvaluate(mysqli $conn, string $schema, array $voucher, string $c
     if ((int)$voucher['is_active'] !== 1 || (int)($voucher['is_archived'] ?? 0) === 1) {
         return voucherRejected('inactive');
     }
-    if ($saleDate !== null && $saleDate < $voucher['start_date']) {
+    if ($saleDate === null) {
+        return voucherRejected('invalid_date'); // A2-006: an unreadable sale date must not skip the validity window
+    }
+    if ($saleDate < $voucher['start_date']) {
         return voucherRejected('not_started');
     }
-    if ($saleDate !== null && $saleDate > $voucher['end_date']) {
+    if ($saleDate > $voucher['end_date']) {
         return voucherRejected('expired');
     }
     if ($voucher['company_ids'] && !in_array($companyId, $voucher['company_ids'], true)) {

@@ -1,10 +1,15 @@
 name: Deploy Raki API
 
+# Development sengaja tidak punya job deploy lagi: dev dijalankan lokal (`php -S 127.0.0.1:8082 -t . router.php`), tanpa PM2 di server 2.
+# Kalau suatu saat perlu deploy dev lagi, tambahkan job dengan runs-on: [self-hosted, server2] dan APP_DIR /home/ubuntu/apps/raki_api-dev.
 on:
   push:
     branches:
-      - main   # ganti kalau branchnya beda
-      - "dev/release/v*"
+      - main
+
+concurrency:
+  group: deploy-raki-api-production
+  cancel-in-progress: false
 
 jobs:
   deploy-raki-api:
@@ -25,10 +30,25 @@ jobs:
             --exclude=".git" \
             --exclude=".github" \
             --exclude=".env" \
+            --exclude="storage/" \
             ./ "$APP_DIR"/
 
-      # Start / restart PHP built-in server lewat PM2 di port 8082
-      - name: Start / Restart Raki API with PM2
+      # Tes PHP tanpa DB/jaringan (router, object storage, aturan akun, ...). Gagal = deploy berhenti sebelum restart.
+      - name: Run PHP tests
+        run: |
+          cd "$APP_DIR"
+          for t in core/tests/object_storage_test.php core/tests/router_test.php core/tests/auth_test.php \
+                   account/tests/account_rules_test.php finance/tests/lib_test.php notification/tests/wa_recap_test.php \
+                   pos/tests/history_test.php promo/tests/engine_test.php setoran/tests/lib_test.php voucher/tests/engine_test.php; do
+            echo "== $t"
+            php "$t"
+          done
+
+      # Jalur 1 (aktif sekarang kalau nginx masih proxy ke 127.0.0.1:8082): PHP built-in server lewat PM2, tapi dengan 8 worker
+      # (A1-007: tanpa PHP_CLI_SERVER_WORKERS server hanya melayani satu request sekali waktu).
+      # Jalur 2 (setelah deploy/nginx-raki-api.conf dipasang): php-fpm. Pool `raki` dideteksi dari socketnya; kode baru
+      # terbaca otomatis (opcache revalidate), reload hanya membuang cache lama. Gagal reload tidak menggagalkan deploy.
+      - name: Start / Restart Raki API
         run: |
           cd "$APP_DIR"
           export NODE_ENV=production
@@ -36,40 +56,25 @@ jobs:
           # Selalu start ulang (bukan pm2 restart) supaya flag -d ikut terbaca.
           # Upload foto menu: batas aplikasi 10 MB, PHP harus sedikit lebih besar.
           pm2 delete raki_api || true
-          pm2 start php --name raki_api -- \
+          PHP_CLI_SERVER_WORKERS=8 pm2 start php --name raki_api -- \
             -d upload_max_filesize=12M -d post_max_size=16M \
             -S 127.0.0.1:8082 -t "$APP_DIR" "$APP_DIR/router.php"
 
           pm2 save
 
-  deploy-raki-api-dev:
-    if: startsWith(github.ref, 'refs/heads/dev/release/v')
-    runs-on: [self-hosted, server2]
+          if [ -S /run/php/raki-fpm.sock ]; then
+            for svc in $(systemctl list-units --type=service --no-legend 'php*-fpm.service' | awk '{print $1}'); do
+              sudo -n systemctl reload "$svc" || echo "WARNING: reload $svc gagal, mengandalkan opcache revalidate"
+            done
+          fi
 
-    env:
-      APP_DIR: /home/ubuntu/apps/raki_api-dev
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Sync files to server directory
+      # Lewat router.php yang sama dengan produksi: tanpa token harus 401, dan `//.env` harus 404 (A1-001).
+      - name: Smoke check
         run: |
-          mkdir -p "$APP_DIR"
-          rsync -a --delete \
-            --exclude=".git" \
-            --exclude=".github" \
-            --exclude=".env" \
-            ./ "$APP_DIR"/
-
-      - name: Start / Restart Raki API (dev) with PM2
-        run: |
-          cd "$APP_DIR"
-          export NODE_ENV=development
-
-          pm2 delete raki_api-dev || true
-          pm2 start php --name raki_api-dev -- \
-            -d upload_max_filesize=12M -d post_max_size=16M \
-            -S 127.0.0.1:8082 -t "$APP_DIR" "$APP_DIR/router.php"
-
-          pm2 save
+          sleep 2
+          code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" http://127.0.0.1:8082/account/profile.php || true)
+          echo "profile.php tanpa token -> HTTP $code (harus 401)"
+          test "$code" = "401"
+          env_code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" --path-as-is http://127.0.0.1:8082//.env || true)
+          echo "//.env -> HTTP $env_code (harus 404)"
+          test "$env_code" = "404"

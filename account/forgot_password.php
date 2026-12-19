@@ -56,6 +56,9 @@ function requestPasswordResetOTP($conn, $input)
     $username = trim($input['username'] ?? '');
     $phone    = trim($input['phone_number'] ?? '');
 
+    // A1-004: each request sends a WhatsApp message; also stops username/phone enumeration at speed.
+    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('reset_request_ip', getUserIP()), 10, 3600));
+
     if ($username === '' && $phone === '') {
         jsonResponse(400, 'Username or phone_number is required');
     }
@@ -198,6 +201,12 @@ function verifyPasswordResetOTP($conn, $input)
     if (!$username || !$otp) {
         jsonResponse(400, 'Username and OTP are required');
     }
+
+    // A1-004: guesses are limited per OTP (below), per account across OTPs, and per IP.
+    RateLimiter::enforce(max(
+        RateLimiter::hit(RateLimiter::key('reset_verify_user', $username), 15, 900),
+        RateLimiter::hit(RateLimiter::key('reset_verify_ip', getUserIP()), 40, 900)
+    ));
 
     $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, account_status FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
     $stmt->bind_param('ss', $username, $appId);
@@ -366,6 +375,9 @@ function resetPassword($conn, $input)
         jsonResponse(500, 'Failed to reset password');
     }
     $stmt->close();
+
+    // A1-005: every token issued before this moment (a stolen phone, an old tablet) stops working now.
+    authRevokeSessions($conn, $username);
 
     jsonResponse(200, 'Password has been reset, please log in with your new password');
 }

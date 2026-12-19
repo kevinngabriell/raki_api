@@ -156,6 +156,33 @@ function fetchTopProducts($conn, $schema, string $start, string $end, $companyPa
     return $rows;
 }
 
+/**
+ * Who may read a weekly report (A3-003 / A3-004): a given company_id needs access to that outlet (Owner: any RAKI outlet);
+ * no company_id means "all outlets", which is Owner only. Dates must be Y-m-d and at most 93 days apart.
+ * Returns the company_id to use (null = all outlets).
+ */
+function weeklyReportAuthorize(mysqli $conn, object $decoded, ?string $company_id, ?string $start_date, ?string $end_date): ?string {
+    $company_id = $company_id === null ? '' : trim($company_id);
+    if ($company_id === '') {
+        requireOwner($decoded);
+        $company_id = null;
+    } else {
+        requireCompanyAccess($conn, $decoded, $company_id);
+    }
+
+    if (($start_date !== null && $start_date !== '') || ($end_date !== null && $end_date !== '')) {
+        $s = DateTime::createFromFormat('!Y-m-d', (string)$start_date);
+        $e = DateTime::createFromFormat('!Y-m-d', (string)$end_date);
+        if (!$s || !$e || $s->format('Y-m-d') !== $start_date || $e->format('Y-m-d') !== $end_date || $e < $s) {
+            jsonResponse(400, 'start_date dan end_date harus berformat YYYY-MM-DD dan berurutan');
+        }
+        if ($s->diff($e)->days > 93) {
+            jsonResponse(400, 'Rentang tanggal maksimal 93 hari');
+        }
+    }
+    return $company_id;
+}
+
 function buildWeeklyReportData($conn, $schema, $company_id, $start_date, $end_date): array {
     $excludedCompanyId = 'company691b31b41ea7b';
 

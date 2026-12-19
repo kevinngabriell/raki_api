@@ -53,6 +53,9 @@ function register($conn, $input){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $conn = DB::conn();
 
+    // A1-004: public endpoint that creates company/user rows (and lets people guess company codes): cap per IP.
+    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('register_ip', getUserIP()), 10, 3600));
+
     $validated = accountValidateRegistration($input);
     if (isset($validated['error'])) {
         logApiError($conn, [

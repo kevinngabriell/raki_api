@@ -13,12 +13,27 @@ require_once '../setoran/lib.php';
 
 require_once __DIR__ . '/create-transaction.php';
 
-function getDetailTransaction($conn, $schema, $trx_id, $username){
+function getDetailTransaction($conn, $schema, $trx_id, $username, object $decoded){
     if (!$trx_id) {
         jsonResponse(400, 'trx_id is required');
     }
 
-    $sql = "SELECT t.transaction_id, t.company_id, t.transaction_date, t.total_amount, t.created_at, t.created_by, t.updated_at, t.updated_by, t.queue_number, td.detail_id, td.menu_id, m.menu_name, td.package_id, p.package_name, td.quantity, td.subtotal, td.sugar_level, td.ice_level, t.total_item, tp.payment_id, tp.payment_method, tp.amount, tp.reference_no FROM {$schema}.transaction t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id LEFT JOIN {$schema}.menu m ON m.menu_id = td.menu_id LEFT JOIN {$schema}.package p ON p.package_id = td.package_id LEFT JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id WHERE t.transaction_id = ?";
+    // A2-001: only a transaction of an outlet the caller may access; staff (not Owner/Mitra) only their own sales.
+    $allowedCompanies = accessCompanyIds($conn, $decoded);
+    if (!$allowedCompanies) {
+        jsonResponse(403, 'Kamu tidak punya akses ke transaksi ini');
+    }
+    [$inList, $inTypes] = accessInList($allowedCompanies);
+    $scopeSql = " AND t.company_id IN ($inList)";
+    $scopeTypes = $inTypes;
+    $scopeParams = $allowedCompanies;
+    if (!accessIsManager($decoded)) {
+        $scopeSql .= " AND t.created_by = ?";
+        $scopeTypes .= 's';
+        $scopeParams[] = (string)$decoded->username;
+    }
+
+    $sql = "SELECT t.transaction_id, t.company_id, t.transaction_date, t.total_amount, t.created_at, t.created_by, t.updated_at, t.updated_by, t.queue_number, td.detail_id, td.menu_id, m.menu_name, td.package_id, p.package_name, td.quantity, td.subtotal, td.sugar_level, td.ice_level, t.total_item, tp.payment_id, tp.payment_method, tp.amount, tp.reference_no FROM {$schema}.transaction t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id LEFT JOIN {$schema}.menu m ON m.menu_id = td.menu_id LEFT JOIN {$schema}.package p ON p.package_id = td.package_id LEFT JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id WHERE t.transaction_id = ?" . $scopeSql;
 
     $stmt = $conn->prepare($sql);
     if (!$stmt) {
@@ -34,7 +49,7 @@ function getDetailTransaction($conn, $schema, $trx_id, $username){
         jsonResponse(500, 'Failed to prepare statement', ['error' => $conn->error]);
     }
 
-    $stmt->bind_param('s', $trx_id);
+    $stmt->bind_param('s' . $scopeTypes, $trx_id, ...$scopeParams);
     if (!$stmt->execute()) {
         logApiError($conn, [
             'error_level'   => 'error',
@@ -322,12 +337,43 @@ function loadEditableTransaction($conn, $schema, $transaction_id, object $decode
     return $trx;
 }
 
-function deleteTransaction ($conn, $schema, $transaction_id, object $decoded){
+/**
+ * Full picture of a transaction (header, lines, payments, promos, voucher usage) as JSON, for the audit trail.
+ */
+function transactionSnapshot($conn, $schema, string $transaction_id): string {
+    $snap = [];
+    foreach (['transaction' => 'transaction', 'details' => 'transaction_detail', 'payments' => 'transaction_payment', 'promos' => 'transaction_promo', 'vouchers' => 'voucher_usage'] as $key => $table) {
+        $stmt = $conn->prepare("SELECT * FROM {$schema}.$table WHERE transaction_id = ?");
+        $stmt->bind_param('s', $transaction_id);
+        $stmt->execute();
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+        $snap[$key] = $key === 'transaction' ? ($rows[0] ?? null) : $rows;
+    }
+    return json_encode($snap, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+}
+
+/** Who did what to which sale, with the data as it was (A2-002 / A2-029). Throws when it cannot be written. */
+function writeTransactionAudit($conn, $schema, array $trx, string $action, object $decoded, ?string $reason, string $snapshot): void {
+    $stmt = $conn->prepare("INSERT INTO {$schema}.transaction_audit (transaction_id, company_id, action, actor, actor_role, reason, total_amount, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())");
+    $actor = (string)$decoded->username;
+    $role  = (string)($decoded->role ?? '');
+    $reason = $reason !== null ? mb_substr(trim($reason), 0, 255) : null;
+    $total = (int)($trx['total_amount'] ?? 0);
+    $stmt->bind_param('ssssssis', $trx['transaction_id'], $trx['company_id'], $action, $actor, $role, $reason, $total, $snapshot);
+    $stmt->execute();
+    $stmt->close();
+}
+
+function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $reason = null){
     $trx = loadEditableTransaction($conn, $schema, $transaction_id, $decoded);
 
     $conn->begin_transaction();
 
     try {
+        // The audit row is part of the same DB transaction: no audit trail, no delete.
+        writeTransactionAudit($conn, $schema, $trx, 'delete', $decoded, is_string($reason) ? $reason : null, transactionSnapshot($conn, $schema, (string)$transaction_id));
+
         // A voucher code used by this sale becomes usable again.
         $stmt = $conn->prepare("UPDATE {$schema}.voucher_code SET used_at = NULL, used_by = NULL, transaction_id = NULL WHERE transaction_id = ?");
         $stmt->bind_param('s', $transaction_id);
@@ -392,14 +438,28 @@ try {
             $limit = $_GET['limit'] ?? 10;
             $trx_id = $_GET['trx_id'] ?? null;
             if($trx_id != null){
-                getDetailTransaction($conn, $schema, $trx_id, $token_username);
+                getDetailTransaction($conn, $schema, (string)$trx_id, $token_username, $decoded);
             } else {
+                // A2-001: query-string filters are requests, not rights.
+                //  - staff: always their own company and their own sales;
+                //  - Mitra: their own company, or an outlet they have access to;
+                //  - Owner: any RAKI outlet, or (no company_id) all of them.
+                if (!accessIsManager($decoded)) {
+                    $company_id = (string)$token_company;
+                    $username   = $token_username;
+                } elseif (!empty($company_id)) {
+                    requireCompanyAccess($conn, $decoded, (string)$company_id);
+                } elseif (!accessIsOwner($decoded)) {
+                    $company_id = (string)$token_company;
+                }
                 getAllTransaction($conn, $schema, $company_id, $username, $page, $limit);
             }
             break;
         case 'DELETE':
+            // A2-002: deleting a sale is a manager action (Owner/Mitra). Staff cannot make their own sales disappear.
+            requireManager($decoded);
             $transaction_id = $_GET['transaction_id'] ?? null;
-            deleteTransaction($conn, $schema, $transaction_id, $decoded);
+            deleteTransaction($conn, $schema, $transaction_id, $decoded, $_GET['reason'] ?? null);
             break;
         case 'PUT':
             requireManager($decoded);
@@ -412,6 +472,12 @@ try {
                 jsonResponse(409, 'Transaksi dengan voucher tidak bisa diedit. Hapus lalu catat ulang.', ['reason' => 'has_voucher']);
             }
             $input['company_id'] = $existing['company_id'];
+            // A2-029: keep what the sale looked like before this edit (best effort: a missing audit table must not block edits).
+            try {
+                writeTransactionAudit($conn, $schema, $existing, 'update', $decoded, null, transactionSnapshot($conn, $schema, (string)$existing['transaction_id']));
+            } catch (Throwable $e) {
+                error_log('transaction_audit (update) failed: ' . $e->getMessage());
+            }
             createTransaction($conn, $schema, $input, $token_username, $decoded->role ?? null, $token_company, $existing);
             break;
         default:
