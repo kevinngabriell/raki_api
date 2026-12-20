@@ -84,7 +84,7 @@ jobs:
           fi
 
       # Lewat nginx dan php-fpm (jalur produksi yang sebenarnya, TLS vhost diselesaikan ke localhost), sama dengan smoke test
-      # deploy/cutover-php-fpm.sh: tanpa token 401, `//.env` 404, file migrasi 404, login body kosong 400.
+      # deploy/cutover-php-fpm.sh: tanpa token 401, `//.env` 404, file migrasi 404, login body kosong 422.
       - name: Smoke check
         run: |
           sleep 2
@@ -98,5 +98,5 @@ jobs:
           echo "profile.php tanpa token -> HTTP $c1 (harus 401)"
           echo "//.env                  -> HTTP $c2 (harus 404)"
           echo "migrations/*.sql        -> HTTP $c3 (harus 404)"
-          echo "login.php body kosong   -> HTTP $c4 (harus 400)"
-          test "$c1" = "401" && test "$c2" = "404" && test "$c3" = "404" && test "$c4" = "400"
+          echo "login.php body kosong   -> HTTP $c4 (harus 422)"
+          test "$c1" = "401" && test "$c2" = "404" && test "$c3" = "404" && test "$c4" = "422"

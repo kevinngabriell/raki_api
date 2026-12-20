@@ -128,8 +128,8 @@ c4="$(res -X POST -H 'Content-Type: application/json' -d '{}' "$base/account/log
 echo "profile.php (no token) -> $c1 (want 401)"
 echo "//.env                 -> $c2 (want 404)"
 echo "migrations/*.sql       -> $c3 (want 404)"
-echo "login.php (empty body) -> $c4 (want 400)"
-if [ "$c1" != 401 ] || [ "$c2" != 404 ] || [ "$c3" != 404 ] || [ "$c4" != 400 ]; then
+echo "login.php (empty body) -> $c4 (want 422)"
+if [ "$c1" != 401 ] || [ "$c2" != 404 ] || [ "$c3" != 404 ] || [ "$c4" != 422 ]; then
   restore_site "$BK"
   die "smoke test failed, old site file restored. Look at: sudo tail -n 40 /var/log/nginx/error.log; sudo journalctl -u php$PHPV-fpm -n 30"
 fi
