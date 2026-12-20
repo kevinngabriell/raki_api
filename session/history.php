@@ -8,8 +8,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 try {
     $decoded = requireAuth();
     $conn = DB::conn();
@@ -40,7 +38,7 @@ try {
     $ids = array_values(array_filter([$abang['username'], $abang['user_id'], $abang['phone_number']]));
     [$in, $types] = accessInList($ids);
     $stmt = $conn->prepare("SELECT session_id, started_at, ended_at, cash_start, cash_end FROM {$schema}.work_session
-        WHERE company_id = ? AND user_id IN ($in) AND DATE(started_at) BETWEEN ? AND ? ORDER BY started_at DESC");
+        WHERE company_id = ? AND user_id IN ($in) AND started_at >= ? AND started_at < DATE_ADD(?, INTERVAL 1 DAY) ORDER BY started_at DESC");
     $params = array_merge([$abang['company_id']], $ids, [$start, $end]);
     $stmt->bind_param('s' . $types . 'ss', ...$params);
     $stmt->execute();
@@ -69,7 +67,9 @@ try {
     }
     jsonResponse(200, 'Session history fetched', $out);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/session/history.php', 'method' => 'GET',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

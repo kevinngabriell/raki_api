@@ -14,7 +14,7 @@ function getMemberCard($conn, $schema, $username, $company_id) {
     $stmtUser = $conn->prepare("SELECT user_id, first_name,
                 DATE_ADD(created_at, INTERVAL 1 YEAR) AS valid_until
          FROM {$coreSchema}.app_user
-         WHERE username = ?
+         WHERE username = ? AND app_id = ?
          LIMIT 1");
 
     if (!$stmtUser) {
@@ -30,7 +30,8 @@ function getMemberCard($conn, $schema, $username, $company_id) {
         jsonResponse(500, 'Failed to prepare statement');
     }
 
-    $stmtUser->bind_param('s', $username);
+    $raki_app_id = ACCOUNT_RAKI_APP_ID;
+    $stmtUser->bind_param('ss', $username, $raki_app_id);
     $stmtUser->execute();
     $userResult = $stmtUser->get_result();
 
@@ -131,11 +132,6 @@ function getMemberCard($conn, $schema, $username, $company_id) {
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
 
@@ -161,15 +157,17 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/member/card.php',
         'method'          => '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

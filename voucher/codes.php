@@ -9,10 +9,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once 'engine.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     jsonResponse(405, 'Method Not Allowed');
 }
@@ -52,7 +48,9 @@ try {
 
     jsonResponse(200, 'Voucher codes fetched', $rows);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/voucher/codes.php', 'method' => 'GET',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

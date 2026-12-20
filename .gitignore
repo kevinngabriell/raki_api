@@ -1,7 +1,10 @@
 .env
 .history
-vendor/
 .DS_Store
+.claude/
+.opencode/
 *.log
 storage/logs/
+storage/cache/
 *.jsonl
+# vendor/ sengaja DI-COMMIT: deploy (rsync) tidak menjalankan composer, jadi server memakai vendor/ dari repo. Upgrade dependensi = diff besar yang memang harus di-review.

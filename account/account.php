@@ -14,7 +14,7 @@ function getDriverNextBonus($conn, $schemaDB, $username){
     $stmt = $conn->prepare("SELECT COALESCE(SUM(total_item),0) as total_item
         FROM {$schemaDB}.transaction
         WHERE created_by = ?
-        AND DATE(transaction_date) BETWEEN ? AND ?");
+        AND transaction_date BETWEEN ? AND ?");
     $stmt->bind_param('sss', $username, $start, $end);
     $stmt->execute();
     $trxResult = $stmt->get_result();
@@ -111,15 +111,17 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/account/account.php',
         'method'        => '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
     ]);
 
     jsonResponse(500, 'Internal Server Error');

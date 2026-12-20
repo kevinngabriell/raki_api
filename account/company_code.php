@@ -12,8 +12,6 @@ require_once __DIR__ . '/account_rules.php';
 
 header("Content-Type: application/json");
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 function companyCodeRow($conn, string $companyId): array {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $app = ACCOUNT_RAKI_APP_ID;
@@ -73,6 +71,7 @@ try {
             if (!$saved) {
                 jsonResponse(500, 'Kode perusahaan gagal dibuat. Coba lagi.');
             }
+            auditLog($conn, $decoded, 'company_code.regenerate', 'company', $companyId, null, null, 'old code stops working');
             jsonResponse(200, 'Kode perusahaan baru dibuat', companyCodeRow($conn, $companyId));
             break;
 
@@ -92,6 +91,7 @@ try {
             $stmt->bind_param('iss', $active, $companyId, $app);
             $stmt->execute();
             $stmt->close();
+            auditLog($conn, $decoded, $active ? 'company_code.activate' : 'company_code.deactivate', 'company', $companyId);
             jsonResponse(200, $active ? 'Kode perusahaan diaktifkan' : 'Kode perusahaan dinonaktifkan', companyCodeRow($conn, $companyId));
             break;
 
@@ -99,7 +99,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/account/company_code.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

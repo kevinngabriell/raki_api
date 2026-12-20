@@ -4,6 +4,19 @@
 **Base URL:** `https://your-domain.com`  
 **Timezone:** All timestamps are in `Asia/Jakarta` (WIB, UTC+7)
 
+> **Format respons yang berlaku (A1-019).** Semua endpoint membalas satu envelope:
+>
+> ```json
+> { "success": true,  "message": "…", "data": …, "meta": { "pagination": { … } } | null, "error": null }
+> { "success": false, "message": "…", "data": null, "meta": null,
+>   "error": { "code": "ERR_…", "message": "…", "http_status": 4xx, "details": { … }, "request_id": "…" } }
+> ```
+>
+> Contoh `status_code` / `status_message` di bagian bawah dokumen ini adalah **format lama** dan hanya berlaku untuk endpoint cron CLI.
+> Daftar kode error ada di `core/ErrorCode.php`; `request_id` sama dengan header `X-Request-ID` dan baris `movira_core.log_request`.
+> Token login/refresh (`aud: raki-access`) berlaku 8 jam; respons berisi `Cache-Control: no-store`. `wa_status` hanya berisi `"sent"`
+> (hasil mentah gateway tidak pernah dikirim ke klien). Untuk rincian per endpoint, rujuk koleksi Postman di folder ini.
+
 ---
 
 ## Table of Contents

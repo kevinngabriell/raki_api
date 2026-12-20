@@ -7,9 +7,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 
-use Firebase\JWT\JWT;
-
-const RAKI_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
 const LOGIN_MAX_FAILS_PER_USER = 5;
 const LOGIN_MAX_FAILS_PER_IP   = 30;
 const LOGIN_WINDOW_SECONDS     = 15 * 60;
@@ -24,15 +21,19 @@ function loginRegisterFailure(string $userKey, string $ipKey): void {
     RateLimiter::enforce(max($a, $b));
 }
 
-function login($conn, $input){
+function login(array $input){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $conn = DB::conn();
 
-    $username = trim($input['username'] ?? '');
-    $password = $input['password'] ?? '';
+    // Strings only: {"username": ["x"]} used to reach trim() and end as a 500 (A1-022).
+    $username = bodyString($input, 'username');
+    $password = is_string($input['password'] ?? null) ? $input['password'] : '';
 
     if ($username === '' || $password === '') {
         jsonResponse(400, 'Username and password are required');
+    }
+    if (strlen($username) > 100 || strlen($password) > 1024) {
+        jsonResponse(401, 'Invalid credentials');
     }
 
     // A1-004: lock out brute force per account (5 failures / 15 min) and per IP (30 failures / 15 min).
@@ -43,44 +44,19 @@ function login($conn, $input){
         RateLimiter::blocked($ipKey, LOGIN_MAX_FAILS_PER_IP, LOGIN_WINDOW_SECONDS)
     ));
 
-    $appId = RAKI_APP_ID;
+    $appId = ACCOUNT_RAKI_APP_ID;
     $stmt = $conn->prepare("SELECT user_id, username, password, company_id, app_role_id, account_status
                             FROM {$coreSchema}.app_user
-                            WHERE username = ? AND app_id = ?");
+                            WHERE username = ? AND app_id = ?
+                            LIMIT 1");
     $stmt->bind_param('ss', $username, $appId);
     $stmt->execute();
-    $user_result = $stmt->get_result();
+    $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
-    if (!$user_result) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/account/login.php',
-            'method'        => 'POST',
-            'error_message' => 'DB query failed',
-            'user_identifier' => $username,
-        ]);
-        jsonResponse(500, 'Internal Server Error');
-    }
-
-    if ($user_result->num_rows !== 1) {
-        logApiError($conn, [
-            'error_level'   => 'warning',
-            'http_status'   => 401,
-            'endpoint'      => '/account/login.php',
-            'method'        => 'POST',
-            'error_message' => 'Invalid credentials',
-            'user_identifier' => $username,
-        ]);
-        loginRegisterFailure($userKey, $ipKey);
-        jsonResponse(401, 'Invalid credentials');
-    }
-
-    $row = $user_result->fetch_assoc();
-
-    $escapedPassword = mysqli_real_escape_string($conn, $password);
-    if (!password_verify($escapedPassword, $row['password'])) {
+    // The hash check runs (against a dummy hash) even when the user does not exist, so the answer time does not tell (A1-013).
+    $check = authPasswordCheck($conn, $password, $row['password'] ?? null);
+    if ($row === null || $check === 'fail') {
         logApiError($conn, [
             'error_level'   => 'warning',
             'http_status'   => 401,
@@ -93,6 +69,11 @@ function login($conn, $input){
         jsonResponse(401, 'Invalid credentials');
     }
     RateLimiter::clear($userKey);
+
+    // The password was stored in the old escaped form (or with an outdated cost): rewrite it as the raw password's hash (A1-014).
+    if ($check === 'upgrade') {
+        authUpgradePasswordHash($conn, $row['username'], $password);
+    }
 
     $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null, !empty($row['company_id']));
     if ($blockedMessage !== null) {
@@ -107,62 +88,21 @@ function login($conn, $input){
         jsonResponse(403, $blockedMessage);
     }
 
-    $company_id = $row['company_id'];
-    $role = $row['app_role_id'];
-
-    [$jwt, $payload] = authIssueToken($username, $company_id, $role);
-    $expirationTime = $payload['exp'];
+    [$jwt, $payload] = authIssueToken($row['username'], $row['company_id'], $row['app_role_id'], null, $row['user_id']);
 
     RequestLogger::setActor([
-        'username'   => $username,
-        'company_id' => $company_id,
+        'username'   => $row['username'],
+        'company_id' => $row['company_id'],
     ]);
 
     Response::success([
         'token' => $jwt,
-        'expires_in' => $expirationTime,
+        'expires_in' => $payload['exp'],
         'user' => $payload,
     ], null, 200, 'Login successful');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    jsonResponse(405, 'Method Not Allowed');
 }
-
-try {
-    $method = $_SERVER['REQUEST_METHOD'];
-    $conn = DB::conn();
-
-    switch($method){
-        case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
-            login($conn, $input);
-            break;
-        default:
-            logApiError($conn, [
-                'error_level'   => 'warning',
-                'http_status'   => 405,
-                'endpoint'      => '/account/login.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-            ]);
-            jsonResponse(405, 'Method Not Allowed');
-            break;
-    }
-
-} catch (Exception $e){
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/login.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
-}
-
-?>
+login(readJsonBody());

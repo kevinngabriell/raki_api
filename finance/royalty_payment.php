@@ -9,8 +9,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once 'lib.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -48,6 +46,16 @@ try {
             $owed = financeRoyalty($rule, (int)$stmt->get_result()->fetch_row()[0], $first, $last);
             $stmt->close();
 
+            // A named lock per outlet and month: "SUM(...) FOR UPDATE" locks nothing when there is no payment yet, so two first payments
+            // could both pass the check (A3-030).
+            $lockName = 'raki_royalty:' . substr(hash('sha256', $companyId . '|' . $month), 0, 40);
+            $stmt = $conn->prepare('SELECT GET_LOCK(?, 5)');
+            $stmt->bind_param('s', $lockName);
+            $stmt->execute();
+            $gotLock = (int)($stmt->get_result()->fetch_row()[0] ?? 0) === 1;
+            $stmt->close();
+            if (!$gotLock) jsonResponse(409, 'Pembayaran lain untuk bulan ini sedang diproses, coba lagi');
+
             $conn->begin_transaction();
             try {
                 $stmt = $conn->prepare("SELECT COALESCE(SUM(amount), 0) FROM {$schema}.finance_royalty_payment WHERE company_id = ? AND period = ? FOR UPDATE");
@@ -59,16 +67,22 @@ try {
                     $conn->rollback();
                     jsonResponse(409, 'Jumlah melebihi sisa royalti bulan ini (Rp ' . number_format(max(0, $owed - $paid), 0, ',', '.') . ')', ['reason' => 'over_payment', 'remaining' => max(0, $owed - $paid)]);
                 }
-                $id = 'rpay' . uniqid();
+                $id = 'rpay' . bin2hex(random_bytes(8));
                 $by = $decoded->username;
                 $stmt = $conn->prepare("INSERT INTO {$schema}.finance_royalty_payment (payment_id, company_id, period, amount, paid_on, method, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)");
                 $stmt->bind_param('sssisss', $id, $companyId, $month, $amount, $paidOn, $method, $by);
                 $stmt->execute();
                 $stmt->close();
                 $conn->commit();
+                auditLog($conn, $decoded, 'royalty.payment', 'finance_royalty_payment', $id, null, ['company_id' => $companyId, 'period' => $month, 'amount' => $amount, 'method' => $method]);
             } catch (Throwable $e) {
                 $conn->rollback();
                 throw $e;
+            } finally {
+                $stmtRel = $conn->prepare('SELECT RELEASE_LOCK(?)');
+                $stmtRel->bind_param('s', $lockName);
+                $stmtRel->execute();
+                $stmtRel->close();
             }
             jsonResponse(201, 'Pembayaran royalti dicatat', ['payment_id' => $id, 'remaining' => $owed - $paid - $amount]);
             break;
@@ -76,12 +90,21 @@ try {
         case 'DELETE':
             $id = trim((string)($_GET['payment_id'] ?? ''));
             if ($id === '') jsonResponse(400, 'payment_id wajib diisi');
+            // Whose payment is it? Only somebody with access to that outlet may remove it, and what was removed is kept in the audit log (A3-030).
+            $stmt = $conn->prepare("SELECT company_id, period, amount, paid_on, method, recorded_by FROM {$schema}.finance_royalty_payment WHERE payment_id = ?");
+            $stmt->bind_param('s', $id);
+            $stmt->execute();
+            $before = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (!$before) jsonResponse(404, 'Pembayaran tidak ditemukan');
+            requireCompanyAccess($conn, $decoded, $before['company_id']);
             $stmt = $conn->prepare("DELETE FROM {$schema}.finance_royalty_payment WHERE payment_id = ?");
             $stmt->bind_param('s', $id);
             $stmt->execute();
             $n = $stmt->affected_rows;
             $stmt->close();
             if ($n === 0) jsonResponse(404, 'Pembayaran tidak ditemukan');
+            auditLog($conn, $decoded, 'royalty.payment_delete', 'finance_royalty_payment', $id, $before, null);
             jsonResponse(200, 'Pembayaran dihapus');
             break;
 
@@ -89,7 +112,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/finance/royalty_payment.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

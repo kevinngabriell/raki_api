@@ -6,12 +6,7 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
-function checkActiveDriverSpesific($conn, $schema, $company_id, $username) {
+function checkActiveDriverSpesific($conn, $schema, $company_id, $username, bool $isManager = false) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     if (!$company_id) {
         logApiError($conn, [
@@ -27,7 +22,7 @@ function checkActiveDriverSpesific($conn, $schema, $company_id, $username) {
     }
 
     // Payment totals per session
-    $stmtPay = $conn->prepare("SELECT t.session_id, tp.payment_method, SUM(tp.amount) AS total_amount FROM {$schema}.`transaction` t JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id WHERE t.company_id = ? GROUP BY t.session_id, tp.payment_method");
+    $stmtPay = $conn->prepare("SELECT t.session_id, tp.payment_method, SUM(tp.amount) AS total_amount FROM {$schema}.`transaction` t JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id WHERE t.session_id IN (SELECT session_id FROM {$schema}.work_session WHERE company_id = ? AND status = 'active') GROUP BY t.session_id, tp.payment_method");
     if (!$stmtPay) {
         logApiError($conn, [
             'error_level'   => 'error',
@@ -58,7 +53,7 @@ function checkActiveDriverSpesific($conn, $schema, $company_id, $username) {
     }
 
     // Active sessions with stock details
-    $stmt = $conn->prepare("SELECT ws.session_id, MAX(ws.company_id) AS company_id, MAX(ws.user_id) AS user_id, MAX(ws.started_at) AS started_at, MAX(ws.ended_at) AS ended_at, MAX(ws.cash_start) AS cash_start, MAX(ws.cash_end) AS cash_end, MAX(ws.status) AS status, COALESCE(MAX(au.username), MAX(ws.user_id)) AS username, MAX(au.phone_number) AS phone_number, m.menu_id, MAX(m.menu_name) AS menu_name, MAX(cm.category_name) AS category_name, MAX(m.image_url) AS image_url, MAX(wss.qty_start) AS qty_start, COALESCE(SUM(td.quantity), 0) AS qty_sold, m.price FROM {$schema}.work_session ws LEFT JOIN {$coreSchema}.app_user au ON au.username = ws.user_id OR au.phone_number = ws.user_id OR au.user_id = ws.user_id JOIN {$schema}.work_session_stock wss ON wss.session_id = ws.session_id JOIN {$schema}.menu m ON m.menu_id = wss.menu_id LEFT JOIN {$schema}.category_menu cm ON cm.category_id = m.category_id LEFT JOIN {$schema}.`transaction` t ON t.session_id = ws.session_id LEFT JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id AND td.menu_id = m.menu_id WHERE ws.company_id = ? AND ws.status = 'active' GROUP BY ws.session_id, m.menu_id ORDER BY started_at ASC, menu_name ASC");
+    $stmt = $conn->prepare("SELECT ws.session_id, MAX(ws.company_id) AS company_id, MAX(ws.user_id) AS user_id, MAX(ws.started_at) AS started_at, MAX(ws.ended_at) AS ended_at, MAX(ws.cash_start) AS cash_start, MAX(ws.cash_end) AS cash_end, MAX(ws.status) AS status, COALESCE(MAX(au1.username), MAX(au2.username), MAX(ws.user_id)) AS username, COALESCE(MAX(au1.phone_number), MAX(au2.phone_number)) AS phone_number, m.menu_id, MAX(m.menu_name) AS menu_name, MAX(cm.category_name) AS category_name, MAX(m.image_url) AS image_url, MAX(wss.qty_start) AS qty_start, COALESCE(SUM(td.quantity), 0) AS qty_sold, m.price FROM {$schema}.work_session ws LEFT JOIN {$coreSchema}.app_user au1 ON au1.username = ws.user_id AND au1.app_id = '" . ACCOUNT_RAKI_APP_ID . "' LEFT JOIN {$coreSchema}.app_user au2 ON au2.user_id = ws.user_id JOIN {$schema}.work_session_stock wss ON wss.session_id = ws.session_id JOIN {$schema}.menu m ON m.menu_id = wss.menu_id LEFT JOIN {$schema}.category_menu cm ON cm.category_id = m.category_id LEFT JOIN {$schema}.`transaction` t ON t.session_id = ws.session_id LEFT JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id AND td.menu_id = m.menu_id WHERE ws.company_id = ? AND ws.status = 'active' GROUP BY ws.session_id, m.menu_id ORDER BY started_at ASC, menu_name ASC");
     if (!$stmt) {
         logApiError($conn, [
             'error_level'   => 'error',
@@ -86,14 +81,15 @@ function checkActiveDriverSpesific($conn, $schema, $company_id, $username) {
                 'company_id' => $row['company_id'],
                 'user_id' => $row['user_id'],
                 'username' => $row['username'],
-                'phone_number' => $row['phone_number'] ?? null,
+                // Phone number and cash figures are for the people who run the outlet; a till (Outlet/Abang login) only needs the stock (A2-025).
+                'phone_number' => $isManager ? ($row['phone_number'] ?? null) : null,
                 'started_at' => $row['started_at'],
                 'ended_at' => $row['ended_at'],
-                'cash_start' => (int)($row['cash_start'] ?? 0),
-                'cash_end' => $row['cash_end'] !== null ? (int)$row['cash_end'] : null,
+                'cash_start' => $isManager ? (int)($row['cash_start'] ?? 0) : null,
+                'cash_end' => ($isManager && $row['cash_end'] !== null) ? (int)$row['cash_end'] : null,
                 'status' => $row['status'],
                 'menus' => [],
-                'payments' => $paymentsBySession[$sid] ?? [],
+                'payments' => $isManager ? ($paymentsBySession[$sid] ?? []) : [],
             ];
         }
 
@@ -131,7 +127,7 @@ switch ($method) {
         if ($company_id !== ($decoded->company_id ?? null)) {
             requireCompanyAccess($conn, $decoded, $company_id);
         }
-        checkActiveDriverSpesific($conn, $schema, $company_id, $token_username);
+        checkActiveDriverSpesific($conn, $schema, $company_id, $token_username, accessIsManager($decoded));
         break;
     default:
         logApiError($conn, [

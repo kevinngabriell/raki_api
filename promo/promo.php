@@ -353,8 +353,8 @@ function promoFindOne(mysqli $conn, string $schema, string $promoId, array $comp
     return $row ? promoHydrate($conn, $schema, [$row])[0] : null;
 }
 
-function requirePromoManager(?string $roleName): void {
-    if (!promoIsManagerRole($roleName)) {
+function requirePromoManager(?string $appRoleId): void {
+    if (!promoIsManagerRole($appRoleId)) {
         jsonResponse(403, 'Only ' . implode(' / ', PROMO_MANAGER_ROLES) . ' can manage promos');
     }
 }
@@ -393,7 +393,7 @@ function createPromo(mysqli $conn, string $schema, array $input, string $usernam
     assertItemPriceRange($fields['min_item_price'] ?? null, $fields['max_item_price'] ?? null);
     $outlets = accessParseCompanyIds($conn, $decoded, $input['company_ids'] ?? null);
 
-    $promoId = 'promo' . uniqid();
+    $promoId = 'promo' . bin2hex(random_bytes(8));
     $row = array_merge([
         'promo_id' => $promoId, 'company_id' => $companyId, 'max_applications' => null,
         'min_item_price' => null, 'max_item_price' => null, 'min_eligible_subtotal' => null,
@@ -513,6 +513,7 @@ function deletePromo(mysqli $conn, string $schema, ?string $promoId, string $com
 function listPromos(mysqli $conn, string $schema, array $query, array $companies): void {
     $page = max(1, (int)($query['page'] ?? 1));
     $limit = pageLimit($query['limit'] ?? null);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
 
     [$in, $types] = accessInList($companies);
@@ -530,7 +531,7 @@ function listPromos(mysqli $conn, string $schema, array $query, array $companies
     }
     if (!empty($query['search'])) {
         $where .= ' AND promo_name LIKE ?';
-        $params[] = '%' . $query['search'] . '%';
+        $params[] = likePattern((string)$query['search']);
         $types .= 's';
     }
 
@@ -570,8 +571,6 @@ try {
     if (!$username || !$companyId) {
         jsonResponse(403, 'company_id not found in token');
     }
-    $roleName = promoResolveRoleName($conn, $decoded->role ?? null);
-
     switch ($method) {
         case 'GET':
             $visible = promoVisibleCompanies($conn, $decoded);
@@ -587,7 +586,7 @@ try {
 
         case 'POST':
         case 'PUT':
-            requirePromoManager($roleName);
+            requirePromoManager($decoded->role ?? null);
             $input = json_decode(file_get_contents('php://input'), true);
             if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
                 jsonResponse(400, 'Invalid JSON body');
@@ -598,7 +597,7 @@ try {
             break;
 
         case 'DELETE':
-            requirePromoManager($roleName);
+            requirePromoManager($decoded->role ?? null);
             deletePromo($conn, $schema, $_GET['promo_id'] ?? null, $companyId, $decoded);
             break;
 
@@ -606,12 +605,14 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/promo/promo.php',
         'method'          => $_SERVER['REQUEST_METHOD'] ?? null,
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

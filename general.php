@@ -8,6 +8,8 @@ require_once __DIR__ . '/core/ObjectStorage.php';
 require_once __DIR__ . '/core/Access.php';
 require_once __DIR__ . '/core/Auth.php';
 require_once __DIR__ . '/core/RateLimiter.php';
+require_once __DIR__ . '/core/Audit.php';
+require_once __DIR__ . '/core/Sellable.php';
 
 $isCli = php_sapi_name() === 'cli';
 
@@ -16,6 +18,8 @@ error_reporting(E_ALL);
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 ini_set('error_log', __DIR__ . '/storage/logs/php-errors.log');
+// Stack traces in the log table must not carry argument values such as passwords or secrets (A1-021).
+ini_set('zend.exception_ignore_args', '1');
 
 set_exception_handler(function (Throwable $e): void {
     if ($e instanceof ApiException) {
@@ -32,9 +36,13 @@ set_error_handler(function (int $severity, string $message, string $file, int $l
     if (!(error_reporting() & $severity)) {
         return false;
     }
-    // Legacy endpoints rely on warnings/notices/deprecations being non-fatal.
+    // Legacy endpoints rely on warnings/notices/deprecations being non-fatal, so they are logged and execution goes on.
+    // With RAKI_STRICT_ERRORS=1 (dev/staging) a warning becomes an ErrorException, which is how hidden bugs get found (A1-022).
     if ($severity & (E_WARNING | E_NOTICE | E_DEPRECATED | E_USER_WARNING | E_USER_NOTICE | E_USER_DEPRECATED | E_STRICT)) {
         error_log("PHP [{$severity}] {$message} in {$file}:{$line}");
+        if (($_ENV['RAKI_STRICT_ERRORS'] ?? '') === '1' && !($severity & (E_DEPRECATED | E_USER_DEPRECATED))) {
+            throw new ErrorException($message, 0, $severity, $file, $line);
+        }
         return true;
     }
     throw new ErrorException($message, 0, $severity, $file, $line);
@@ -45,17 +53,22 @@ require_once __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/config.php';
 
 if (!$isCli) {
-    $origin =$_SERVER['HTTP_ORIGIN'] ?? '';
-    $allowed_origins = array_values(array_filter(array_map('trim', explode(',', $_ENV['CORS_ALLOWED_ORIGINS'] ?? 'http://localhost:3000'))));
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+    // The apps are Capacitor shells (capacitor://localhost, https://localhost) plus the web dashboard. localhost:3000 is a dev
+    // convenience only; a production box with an empty CORS_ALLOWED_ORIGINS gets just the native app origins (A1-023, A1-038).
+    $corsDefault = APP_ENV === 'production' ? 'capacitor://localhost,https://localhost' : 'http://localhost:3000,capacitor://localhost,https://localhost';
+    $corsRaw = trim((string)($_ENV['CORS_ALLOWED_ORIGINS'] ?? ''));
+    $allowed_origins = array_values(array_filter(array_map('trim', explode(',', $corsRaw !== '' ? $corsRaw : $corsDefault))));
 
+    // No Allow-Credentials: auth is a Bearer header, there are no cookies (A1-038).
     if (in_array($origin, $allowed_origins, true)) {
         header("Access-Control-Allow-Origin: $origin");
-        header("Access-Control-Allow-Credentials: true");
-        header("Vary: Origin");
     }
+    header("Vary: Origin");
 
     header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Origin, Accept, X-Request-ID");
+    header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Origin, Accept, X-Request-ID, X-Idempotency-Key");
+    header("Access-Control-Max-Age: 600");
 
     if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
         http_response_code(200);
@@ -70,9 +83,63 @@ if (!$isCli) {
 // Every list endpoint pages with at most this many rows per call (performance); a bigger ?limit is clamped, not refused.
 const MAX_PAGE_LIMIT = 15;
 
+/**
+ * A start/end pair from the query string: both Y-m-d, in order, at most $maxDays apart. Answers 400 otherwise.
+ * Reports used to run for any range at all, so one request for "2000-01-01 to today" held the database for minutes (A3-018).
+ * @return array{0:string,1:string}
+ */
+function requireDateRange($start, $end, int $maxDays = 366): array {
+    $s = is_string($start) ? DateTime::createFromFormat('!Y-m-d', $start) : false;
+    $e = is_string($end) ? DateTime::createFromFormat('!Y-m-d', $end) : false;
+    if (!$s || !$e || $s->format('Y-m-d') !== $start || $e->format('Y-m-d') !== $end) {
+        jsonResponse(400, 'start_date dan end_date harus berformat YYYY-MM-DD');
+    }
+    if ($e < $s) {
+        jsonResponse(400, 'start_date tidak boleh setelah end_date');
+    }
+    if ($s->diff($e)->days > $maxDays) {
+        jsonResponse(400, "Rentang tanggal maksimal $maxDays hari");
+    }
+    return [$start, $end];
+}
+
+/** A page number from the query string: whole, at least 1. A page of 0 or -3 made OFFSET negative and the query failed with a 500 (A3-035). */
+function pageNumber($value): int {
+    return max(1, (int)$value);
+}
+
+/**
+ * The pagination block of a list response. The list endpoints grew two spellings (total / total_pages / page and
+ * total_data / total_page / current_page); every key is sent so old and new clients keep working (A2-049).
+ */
+function paginationMeta(int $total, int $page, int $limit): array {
+    $pages = $limit > 0 ? (int)ceil($total / $limit) : 0;
+    return [
+        'page' => $page, 'current_page' => $page,
+        'limit' => $limit,
+        'total' => $total, 'total_data' => $total,
+        'total_pages' => $pages, 'total_page' => $pages,
+    ];
+}
+
+/** A user's search text as a LIKE '%…%' pattern with % _ and \\ escaped, so searching "50%" does not match everything (A2-048). */
+function likePattern(string $search): string {
+    return '%' . addcslashes($search, '\\%_') . '%';
+}
+
 function pageLimit($value, int $default = 10): int {
     $n = (int)$value;
     return min(MAX_PAGE_LIMIT, $n >= 1 ? $n : min($default, MAX_PAGE_LIMIT));
+}
+
+/**
+ * A UNIQUE index refused the insert (MySQL error 1062): answer 409 with $message instead of a 500. A name checked in PHP can still be
+ * taken by a second request between the check and the insert; the index is what decides, this turns its refusal into a clean answer (A3-048).
+ */
+function throwIfDuplicateKey(Throwable $e, string $message): void {
+    if ($e instanceof mysqli_sql_exception && (int)$e->getCode() === 1062) {
+        throw new ApiException('ERR_COMMON_008', 409, $message);
+    }
 }
 
 function jsonResponse($code, $message, $data = []): never
@@ -81,31 +148,45 @@ function jsonResponse($code, $message, $data = []): never
         Response::success($data, null, $code, (string)$message);
     }
 
-    $errorCode = 'ERR_COMMON_005';
-    if ($code === 400) $errorCode = 'ERR_COMMON_007';
-    elseif ($code === 401) $errorCode = 'ERR_AUTH_002';
-    elseif ($code === 403) $errorCode = 'ERR_COMMON_003';
-    elseif ($code === 404) $errorCode = 'ERR_COMMON_002';
-    elseif ($code === 405) $errorCode = 'ERR_COMMON_006';
-    elseif ($code === 409) $errorCode = 'ERR_COMMON_008';
-    elseif ($code === 422) $errorCode = 'ERR_COMMON_001';
-    elseif ($code === 429) $errorCode = 'ERR_COMMON_004';
+    // One code per HTTP status, so error.code can be trusted by clients (A1-018). 401 splits "wrong credentials" from "bad token".
+    $errorCode = match (true) {
+        $code === 400 => 'ERR_COMMON_007',
+        $code === 401 && $message === 'Invalid credentials' => 'ERR_AUTH_001',
+        $code === 401 => 'ERR_AUTH_003',
+        $code === 403 => 'ERR_COMMON_003',
+        $code === 404 => 'ERR_COMMON_002',
+        $code === 405 => 'ERR_COMMON_006',
+        $code === 409 => 'ERR_COMMON_008',
+        $code === 410 => 'ERR_COMMON_010',
+        $code === 413 => 'ERR_COMMON_011',
+        $code === 422 => 'ERR_COMMON_001',
+        $code === 423 => 'ERR_COMMON_012',
+        $code === 429 => 'ERR_COMMON_004',
+        $code === 502 => 'ERR_COMMON_013',
+        default       => 'ERR_COMMON_005',
+    };
 
-    Response::error($errorCode, $message, $code, is_array($data) ? $data : []);
-}
-
-function cleanInput($conn, $value, $default = '-', $rejects = ['0', '']) {
-    if (!isset($value) || in_array(trim((string)$value), $rejects, true)) {
-        return $default;
-    }
-    return mysqli_real_escape_string($conn, trim((string)$value));
+    Response::error($errorCode, (string)$message, $code, is_array($data) ? $data : []);
 }
 
 function getUserIP() {
-    // Forwarded headers are client-controlled; only trust them from a local proxy.
+    // Forwarded headers are client controlled. Behind our own nginx (loopback) the proxy sets X-Real-IP to $remote_addr,
+    // overwriting whatever the client sent (deploy/nginx-raki-api.conf), so that is the only header trusted. X-Forwarded-For
+    // is only a fallback for a proxy that does not set X-Real-IP, and then its LAST hop (the one our proxy appended) is used (A1-020).
     $remote = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
-    if (in_array($remote, ['127.0.0.1', '::1'], true) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-        return trim(explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'])[0]);
+    if (in_array($remote, ['127.0.0.1', '::1'], true)) {
+        $real = trim((string)($_SERVER['HTTP_X_REAL_IP'] ?? ''));
+        if ($real !== '' && filter_var($real, FILTER_VALIDATE_IP)) {
+            return $real;
+        }
+        $fwd = trim((string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''));
+        if ($fwd !== '') {
+            $hops = array_map('trim', explode(',', $fwd));
+            $last = end($hops);
+            if ($last !== false && filter_var($last, FILTER_VALIDATE_IP)) {
+                return $last;
+            }
+        }
     }
     return $remote;
 }
@@ -140,28 +221,6 @@ function normalizeDateTimeOrNull($s) {
     return null;
 }
 
-function findUserID($username, $conn) {
-    $stmt = $conn->prepare("SELECT user_id FROM user WHERE username = ? LIMIT 1");
-    if (!$stmt) {
-        Response::internalError();
-    }
-    $stmt->bind_param('s', $username);
-    $stmt->execute();
-    $result = $stmt->get_result();
-
-    if ($result && $result->num_rows > 0) {
-        $row = $result->fetch_assoc();
-        $stmt->close();
-        return $row['user_id'];
-    }
-    $stmt->close();
-    return null;
-}
-
-/**
- * Validates an uploaded photo, builds a 600px WEBP thumbnail and stores both in the S3-compatible bucket.
- * Returns [image_url, thumb_url]. Throws ApiException (400) for a bad file, RuntimeException for storage faults.
- */
 /** Owner-only rule for managing the menu module (menu, category, package). Role ids: MENU_MANAGER_ROLE_IDS, comma-separated. */
 function isMenuManager(object $decoded): bool {
     $roles = array_filter(array_map('trim', explode(',', $_ENV['MENU_MANAGER_ROLE_IDS'] ?? 'app_role6902bbb67a429')));
@@ -170,7 +229,7 @@ function isMenuManager(object $decoded): bool {
 
 /** Mitra/Franchise may read the full menu catalog (GET show_all), never change it. */
 function isMenuReader(object $decoded): bool {
-    return ($decoded->role ?? '') === 'app_role6902bc0633f27';
+    return ($decoded->role ?? '') === ACCESS_ROLE_MITRA;
 }
 
 /** Logs (via log.php) and sends an error response. */
@@ -215,7 +274,12 @@ function rejectOversizedBody(): void {
     }
 }
 
-function handle_menu_image_upload(array $file, string $bucket = 'menu'): array {
+/**
+ * Validates an uploaded photo, builds a 600px WEBP thumbnail and stores both in the S3-compatible bucket.
+ * $withThumb = false: no thumbnail is made or stored (payment proofs are shown full size; the thumbnail was made and thrown away, A3-029).
+ * Returns [imageUrl, thumbUrl|null]. Throws ApiException (400) for a bad file, RuntimeException for storage faults.
+ */
+function handle_menu_image_upload(array $file, string $bucket = 'menu', bool $withThumb = true): array {
     $err = $file['error'] ?? UPLOAD_ERR_NO_FILE;
     if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
         throw new ApiException('ERR_COMMON_007', 413, 'Image is larger than the server upload limit (' . ini_get('upload_max_filesize') . ')');
@@ -236,9 +300,16 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu'): array {
         throw new ApiException('ERR_COMMON_007', 400, 'Invalid image type (JPG, PNG or WEBP only)');
     }
     // GD needs width x height x 4 bytes of memory; a memory-limit fatal can't be caught.
-    $maxSide = (int)($_ENV['IMAGE_MAX_SIDE_PX'] ?? 4000);
+    $maxSide = (int)($_ENV['IMAGE_MAX_SIDE_PX'] ?? 3000);
     if ($size[0] > $maxSide || $size[1] > $maxSide) {
         throw new ApiException('ERR_COMMON_007', 400, "Image dimensions are too large (max {$maxSide}px per side)");
+    }
+
+    // Peak GD use is about (width x height x 4 bytes) x 2: imagerotate() holds the old and the new bitmap at once. A memory-limit fatal
+    // cannot be caught, so refuse what would not fit instead (A1-036).
+    $limit = iniBytes((string)ini_get('memory_limit'));
+    if ($limit > 0 && ($size[0] * $size[1] * 4 * 2.5) + memory_get_usage() > $limit) {
+        throw new ApiException('ERR_COMMON_007', 400, 'Image dimensions are too large for the server to process; resize it and try again');
     }
 
     $storage = ObjectStorage::fromEnv();
@@ -246,7 +317,7 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu'): array {
     $thumbTmp = tempnam(sys_get_temp_dir(), 'raki_thumb_');
     try {
         try {
-            create_thumbnail($file['tmp_name'], $thumbTmp);
+            if ($withThumb) create_thumbnail($file['tmp_name'], $thumbTmp);
         } catch (Throwable $e) { // GD warnings arrive as ErrorException, not RuntimeException
             throw new ApiException('ERR_COMMON_007', 400, 'Image cannot be processed');
         }
@@ -270,8 +341,9 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu'): array {
         } finally {
             @unlink($cleanTmp);
         }
+        $thumbUrl = null;
         try {
-            $thumbUrl = $storage->put($thumbKey, file_get_contents($thumbTmp), 'image/webp');
+            if ($withThumb) $thumbUrl = $storage->put($thumbKey, file_get_contents($thumbTmp), 'image/webp');
         } catch (Throwable $e) {
             try { $storage->delete($imageKey); } catch (Throwable $ignored) {}
             throw $e;
@@ -441,33 +513,34 @@ function requireAuth(): object {
 
     try {
         $decoded = Firebase\JWT\JWT::decode($token, new Firebase\JWT\Key($_ENV['JWT_SECRET'], 'HS256'));
-
-        RequestLogger::setActor([
-            'username'   => $decoded->username ?? null,
-            'company_id' => $decoded->company_id ?? null,
-            'app_id'     => $decoded->app_id ?? null,
-        ]);
     } catch (Exception $e) {
         Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
     }
 
     requireActiveAccount($decoded);
+
+    RequestLogger::setActor([
+        'username'   => $decoded->username ?? null,
+        'company_id' => $decoded->company_id ?? null,
+        'app_id'     => $decoded->app_id ?? ACCOUNT_RAKI_APP_ID,
+    ]);
     return $decoded;
 }
 
 /**
- * A user who was set to nonaktif while logged in loses the session on the next request:
- * 401 with details.reason = "inactive" (the apps clear the token and return to Login).
- * Also rejects tokens issued before the user's last password reset/change (details.reason = "revoked", A1-005),
- * tokens that are not session tokens (reset tokens), and tokens of users that no longer exist.
+ * Runs on every authenticated request (the lookup was already there; it now also loads role and company).
+ *  - the token must be a session token, not a password-reset token (A1-010);
+ *  - the user must still exist (fail closed) and be active, not just "not blocked" (A1-009, A1-015);
+ *  - a user who was set to nonaktif while logged in loses the session on the next request: 401, details.reason = "inactive"
+ *    (the apps clear the token and return to Login);
+ *  - tokens issued before the user's last password reset/change are dead: details.reason = "revoked" (A1-005);
+ *  - `role` and `company_id` are overwritten with the database values, so a demoted Owner or a user moved to another outlet
+ *    stops acting with the old rights immediately instead of when the token expires (A1-009).
  */
 function requireActiveAccount(object $decoded): void {
     $username = (string)($decoded->username ?? '');
-    if ($username === '' || isset($decoded->purpose)) {
+    if ($username === '' || !authIsAccessToken($decoded)) {
         Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
-    }
-    if (!class_exists('DB')) {
-        return;
     }
     require_once __DIR__ . '/account/account_rules.php';
 
@@ -476,26 +549,62 @@ function requireActiveAccount(object $decoded): void {
         Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
     }
 
-    if (accountIsNonaktif($row['account_status'] ?? null)) {
+    if (isset($decoded->uid) && (string)$decoded->uid !== (string)$row['user_id']) {
+        Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
+    }
+    if (accountStatusBlockMessage($row['account_status'] ?? null, true) !== null) {
         Response::error('ERR_AUTH_002', 'Akun kamu nonaktif. Hubungi admin RAKI.', 401, ['reason' => 'inactive']);
     }
     if (authTokenRevoked($decoded, $row)) {
         Response::error('ERR_AUTH_002', 'Sesi sudah berakhir. Silakan login ulang.', 401, ['reason' => 'revoked']);
     }
+
+    $decoded->role       = $row['app_role_id'];
+    $decoded->company_id = $row['company_id'];
 }
 
 /**
- * Guard for cron endpoints that can also be hit over HTTP: CRON_SECRET via the X-Cron-Secret header (preferred, it stays out of
- * access logs) or the legacy ?secret= query. Answers 403 on a missing/wrong secret, and when CRON_SECRET is not configured.
+ * Reads the JSON body of a public endpoint: at most $maxBytes (413 beyond it), and it must decode to an object/array (400 otherwise),
+ * so the handlers can rely on an array and never meet a scalar or a megabyte of junk (A1-039, A1-022).
+ */
+function readJsonBody(int $maxBytes = 65536): array {
+    $len = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+    if ($len > $maxBytes) {
+        jsonResponse(413, 'Request body terlalu besar');
+    }
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+    if ($raw === false || strlen($raw) > $maxBytes) {
+        jsonResponse(413, 'Request body terlalu besar');
+    }
+    $data = json_decode($raw, true);
+    if (!is_array($data)) {
+        jsonResponse(400, 'Body harus berupa JSON object');
+    }
+    return $data;
+}
+
+/** A string field of a decoded body: trimmed, or '' when it is missing or not a string (a JSON array/object must not reach trim()). */
+function bodyString(array $input, string $key): string {
+    $v = $input[$key] ?? '';
+    return is_string($v) ? trim($v) : (is_int($v) ? (string)$v : '');
+}
+
+/**
+ * Guard for cron endpoints. Production schedules them from the server crontab through the PHP CLI, so the HTTP route is OFF unless
+ * CRON_HTTP_ENABLED=1 (A1-033). When it is on, the secret must come in the X-Cron-Secret header: a ?secret= query string ends up in
+ * access logs and Referer headers, so it is no longer read. Answers 404 when HTTP is off, 403 on a missing/wrong secret.
  */
 function requireCronSecret(): void {
+    if (PHP_SAPI === 'cli') {
+        return;
+    }
+    if (($_ENV['CRON_HTTP_ENABLED'] ?? '') !== '1') {
+        jsonResponse(404, 'Not found');
+    }
     $secret   = (string)($_ENV['CRON_SECRET'] ?? '');
-    $provided = (string)($_SERVER['HTTP_X_CRON_SECRET'] ?? ($_GET['secret'] ?? ''));
+    $provided = (string)($_SERVER['HTTP_X_CRON_SECRET'] ?? '');
     if ($secret === '' || !hash_equals($secret, $provided)) {
-        http_response_code(403);
-        header('Content-Type: application/json');
-        echo json_encode(['status_code' => 403, 'status_message' => 'Forbidden.']);
-        exit;
+        jsonResponse(403, 'Forbidden');
     }
 }
 

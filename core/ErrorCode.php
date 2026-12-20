@@ -12,6 +12,10 @@ final class ErrorCode
         'ERR_COMMON_007' => [400, 'Parameter tidak valid'],
         'ERR_COMMON_008' => [409, 'Data sudah ada di database'],
         'ERR_COMMON_009' => [409, 'Permintaan yang sama masih diproses. Coba lagi beberapa detik lagi.'],
+        'ERR_COMMON_010' => [410, 'Data sudah tidak berlaku'],
+        'ERR_COMMON_011' => [413, 'Ukuran data terlalu besar'],
+        'ERR_COMMON_012' => [423, 'Sumber daya sedang dikunci'],
+        'ERR_COMMON_013' => [502, 'Layanan eksternal gagal merespons'],
 
         'ERR_AUTH_001' => [401, 'Username atau password salah'],
         'ERR_AUTH_002' => [401, 'Token autentikasi tidak ditemukan'],
@@ -25,7 +29,7 @@ final class ErrorCode
         'ERR_AUTH_010' => [423, 'Terlalu banyak percobaan OTP gagal. Silakan minta OTP baru.'],
         'ERR_AUTH_011' => [429, 'Harap tunggu 2-3 menit sebelum meminta OTP baru'],
         'ERR_AUTH_012' => [423, 'Akun sementara dikunci karena terlalu banyak permintaan OTP'],
-        'ERR_AUTH_013' => [422, 'Password minimal 6 karakter'],
+        'ERR_AUTH_013' => [422, 'Password minimal 8 karakter'],
         'ERR_AUTH_014' => [401, 'Reset token tidak valid atau sudah kedaluwarsa'],
         'ERR_AUTH_015' => [400, 'Username dan password wajib diisi'],
         'ERR_AUTH_016' => [400, 'Phone number dan OTP wajib diisi'],
@@ -97,13 +101,4 @@ final class ErrorCode
         'ERR_NOTIF_001' => [400, 'general_notif wajib diisi'],
     ];
 
-    public static function httpStatus(string $code): int
-    {
-        return self::CATALOG[$code][0] ?? 500;
-    }
-
-    public static function message(string $code): string
-    {
-        return self::CATALOG[$code][1] ?? 'Terjadi kesalahan';
-    }
 }

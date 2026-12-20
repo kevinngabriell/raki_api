@@ -64,5 +64,25 @@ check('issued before revocation', authTokenRevoked($tok, ['session_valid_after' 
 check('issued at the revocation second', authTokenRevoked($tok, ['session_valid_after' => 1000]), true);
 check('issued after revocation', authTokenRevoked($tok, ['session_valid_after' => 999]), false);
 
+// --- A1-009/A1-010: token types and identity ---
+[, $acc] = authIssueToken('budi', 'comp1', 'role1', null, 'user1');
+check('access token carries aud raki-access', $acc['aud'], AUTH_AUD_ACCESS);
+check('access token pinned to the user id', $acc['uid'], 'user1');
+check('access token is an access token', authIsAccessToken((object)$acc), true);
+check('legacy token without aud is still accepted', authIsAccessToken((object)['username' => 'budi']), true);
+check('reset token (purpose) is not an access token', authIsAccessToken((object)['purpose' => 'forgot_password', 'username' => 'budi']), false);
+check('reset audience is not an access token', authIsAccessToken((object)['aud' => AUTH_AUD_RESET, 'username' => 'budi']), false);
+
+// --- A1-014: passwords are hashed as typed; the old escaped hash still verifies and asks for an upgrade ---
+check('policy: too short', authPasswordPolicyError('abc'), 'Password minimal 8 karakter.');
+check('policy: too long', authPasswordPolicyError(str_repeat('a', 73)), 'Password maksimal 72 karakter.');
+check('policy: fine', authPasswordPolicyError("pa'ss\\word 1"), null);
+$raw = "pa'ss\\\"word";
+// A missing hash never reaches real_escape_string(), so a handle that was never connected is enough here:
+$mysqli = (new ReflectionClass(mysqli::class))->newInstanceWithoutConstructor();
+$newHash = authPasswordHash($raw);
+check('raw hash verifies the raw password', password_verify($raw, $newHash), true);
+check('missing hash is always a failure (and still costs one hash)', authPasswordCheck($mysqli, 'whatever1', null), 'fail');
+
 echo $failures === 0 ? "OK ($checks checks)\n" : "$failures of $checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

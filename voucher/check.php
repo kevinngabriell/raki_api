@@ -15,10 +15,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once 'engine.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     jsonResponse(405, 'Method Not Allowed');
 }
@@ -55,10 +51,12 @@ try {
 
     $roleName = promoResolveRoleName($conn, $decoded->role ?? null);
     $promo = promoEvaluateRequest($conn, $schema, $companyId, $roleName, $input['transaction_date'] ?? null, $parsed['lines'],
-        ['channel' => $channel, 'allow_past' => promoIsManagerRole($roleName)]);
+        ['channel' => $channel, 'allow_past' => promoIsManagerRole($decoded->role ?? null)]);
 
+    voucherGuessGate($decoded->username ?? null);
     $voucher = voucherFindByCode($conn, $schema, $code);
     if (!$voucher) {
+        voucherGuessMiss($decoded->username ?? null);
         jsonResponse(200, 'Voucher check', voucherRejected('not_found'));
     }
 
@@ -71,12 +69,14 @@ try {
 
     jsonResponse(200, 'Voucher check', $result);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/voucher/check.php',
         'method'          => 'POST',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

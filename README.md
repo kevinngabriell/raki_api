@@ -29,10 +29,10 @@ This README is for engineers working on the Raki API codebase. It does not enume
 
 ```bash
 composer install
-cp .env.example .env   # there is no .env.example committed yet — create .env from the variable list below
+cp .env.example .env   # then fill in the values; the variable list below explains each one
 ```
 
-Apply the SQL files under `migrations/` (including the `v1.2.0/` subfolder and `migrations/pos/pos_v2_migration.sql`) to your database manually, in order — there is no migration runner; these are plain numbered `.sql` files.
+Apply the SQL files under `migrations/` (including the `v1.2.0/` subfolder; `migrations/legacy/` is history only and must not be run again) to your database manually, in order — there is no migration runner; these are plain numbered `.sql` files.
 
 ## Environment variables
 
@@ -99,13 +99,13 @@ Each top-level directory is a feature module made of directly-invoked PHP endpoi
 | `account/` | Login, register, OTP, forgot-password, SSO, company, cashiers, profile (`account_rules.php`) |
 | `bonus/` | Bonus logic |
 | `connection/` | `db.php` — the `DB` static wrapper around `mysqli` |
-| `core/` | Shared framework helpers: `Access.php` (auth/permission checks), `ApiException.php`, `ErrorCode.php`, `ObjectStorage.php` (S3-compatible storage), `RequestLogger.php`, `Response.php` — each with its own `tests/` folder |
+| `core/` | Shared framework helpers: `Access.php` (auth/permission checks), `ApiException.php`, `ErrorCode.php`, `ObjectStorage.php` (S3-compatible storage), `RequestLogger.php`, `Response.php` — tests: `core/tests/` covers `Auth`, `ObjectStorage` and the router; the other modules are exercised through the module tests listed in `.github/workflows/deploy-api.yml` |
 | `dashboard/` | Company/forecast/hourly/payments-live/statistic/weekly-report endpoints, plus `weekly_report_data.php` as the shared data layer behind the weekly report (email, WA, and dashboard view) |
 | `discount/` | Discount rules |
 | `finance/` | Financial endpoints |
 | `member/` | Member management |
 | `menu/` | Category, category order, ingredient, ingredient category, menu, package |
-| `migrations/` | Numbered `.sql` migration files applied manually (plus a `v1.2.0/` subfolder and `pos/pos_v2_migration.sql`) |
+| `migrations/` | Numbered `.sql` migration files applied manually (plus a `v1.2.0/` subfolder and a `legacy/` folder of already-applied files) |
 | `notification/` | `daily_summary`, `email.php` (mailer wrapper), `feed`, `notification.php`, `outlet_daily_recap`, `settings`, `wa_recap_cron.php` + `wa_recap_lib.php` (scheduled WhatsApp recaps), `weekly_report_cron.php` + `weekly_report_email.php` (scheduled weekly report emails) |
 | `pos/` | `history`, `history_lines`, `qris-static.php` (static QRIS codes), `queue-next.php`, `transaction.php` — the core POS transaction flow ("v2") |
 | `promo/` | Promo engine |

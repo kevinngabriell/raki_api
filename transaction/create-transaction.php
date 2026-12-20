@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../core/Money.php';
 // createTransaction() lives here so both POST /transaction/index.php and the offline batch sync
 // (POST /pos/sync.php) use the same sale logic. Only the router differs.
 
@@ -33,10 +34,11 @@ function txnRespond(int $code, string $message, array $data = []): void {
 }
 
 // Offline stock (docs §2.6, §4 nomor 4): true when this saved sale takes its menu past the session's stock.
-// Counts the session's sales that happened at or before this sale (by transaction_date), so the sale that
-// goes over is the one flagged, whatever order the device sent them in. Menus with no session stock row are not checked.
+// Counts the session's sales that happened BEFORE this sale: earlier created_at (the device time for offline sales, a full datetime),
+// with transaction_id as the tie-break. transaction_date is a DATE, so using it made every sale of the day "earlier" than this one
+// and flagged all of them as soon as the session went over (A2-014). Menus with no session stock row are not checked.
 function offlineStockOverrun(mysqli $conn, string $schema, string $transaction_id): bool {
-    $stmtSale = $conn->prepare("SELECT session_id, transaction_date FROM {$schema}.transaction WHERE transaction_id = ?");
+    $stmtSale = $conn->prepare("SELECT session_id, created_at FROM {$schema}.transaction WHERE transaction_id = ?");
     $stmtSale->bind_param('s', $transaction_id);
     $stmtSale->execute();
     $sale = $stmtSale->get_result()->fetch_assoc();
@@ -54,12 +56,12 @@ function offlineStockOverrun(mysqli $conn, string $schema, string $transaction_i
     $stmtLeft = $conn->prepare(
         "SELECT MAX(wss.qty_start) AS qty_start, COALESCE(SUM(td.quantity), 0) AS qty_before
          FROM {$schema}.work_session_stock wss
-         LEFT JOIN {$schema}.`transaction` t ON t.session_id = wss.session_id AND t.transaction_id <> ? AND t.transaction_date <= ?
+         LEFT JOIN {$schema}.`transaction` t ON t.session_id = wss.session_id AND (t.created_at < ? OR (t.created_at = ? AND t.transaction_id < ?))
          LEFT JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id AND td.menu_id = wss.menu_id
          WHERE wss.session_id = ? AND wss.menu_id = ?"
     );
     foreach ($lines as $line) {
-        $stmtLeft->bind_param('ssss', $transaction_id, $sale['transaction_date'], $sale['session_id'], $line['menu_id']);
+        $stmtLeft->bind_param('sssss', $sale['created_at'], $sale['created_at'], $transaction_id, $sale['session_id'], $line['menu_id']);
         $stmtLeft->execute();
         $left = $stmtLeft->get_result()->fetch_assoc();
         if ($left['qty_start'] === null) {
@@ -155,7 +157,12 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     // Idempotency for offline sync (§2.1): the device sends one UUID per sale. If that sale is already saved,
     // return it again (200) instead of recording it twice.
     $client_transaction_id = null;
-    if (!$edit && isset($input['client_transaction_id']) && trim((string)$input['client_transaction_id']) !== '') {
+    // Online clients (dashboard, abang app) that do not send client_transaction_id in the body can send the same UUID as the
+    // X-Idempotency-Key header: a double click or a retry after a timeout then returns the first sale instead of making a second (A2-012).
+    if (!$edit && !isset($input['client_transaction_id']) && !empty($_SERVER['HTTP_X_IDEMPOTENCY_KEY'])) {
+        $input['client_transaction_id'] = (string)$_SERVER['HTTP_X_IDEMPOTENCY_KEY'];
+    }
+    if (!$edit && isset($input['client_transaction_id']) && is_string($input['client_transaction_id']) && trim($input['client_transaction_id']) !== '') {
         $client_transaction_id = strtolower(trim((string)$input['client_transaction_id']));
         if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $client_transaction_id)) {
             txnRespond(400, 'client_transaction_id harus berformat UUID');
@@ -170,7 +177,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'transaction_id' => $dup['transaction_id'],
                 'company_id' => $company_id,
                 'transaction_date' => $dup['transaction_date'],
-                'total_amount' => 0 + $dup['total_amount'],
+                'total_amount' => moneyInt($dup['total_amount']),
                 'queue_number' => $dup['queue_number'] !== null ? (int)$dup['queue_number'] : null,
                 'client_transaction_id' => $client_transaction_id,
                 'stock_overrun' => (bool)$dup['stock_overrun'],
@@ -291,6 +298,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
     // Items structure: [{ menu_id, quantity, unit_price }] or [{ package_id, quantity, unit_price }]
     $items = $input['items'];
+    $sale_channel_for_check = sellableChannel($role, $input['channel'] ?? null);
     $trust_client_price = $source === 'bundle' || $edit !== null;
 
     // Compute totals and validate each item
@@ -299,8 +307,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $promo_lines = []; // the cart as the promo engine sees it, see apply_promo below
 
     foreach ($items as $idx => $it) {
+        if (!is_array($it)) {
+            txnRespond(400, "Invalid item at index $idx.");
+        }
         $has_menu    = isset($it['menu_id']);
         $has_package = isset($it['package_id']);
+        if (($has_menu && !is_string($it['menu_id'])) || ($has_package && !is_string($it['package_id']))) {
+            txnRespond(400, "Invalid item at index $idx. menu_id / package_id must be a string.");
+        }
 
         if (!$has_menu && !$has_package) {
             logApiError($conn, [
@@ -310,7 +324,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.",
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             txnRespond(400, "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.");
         }
@@ -323,15 +337,15 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => "Invalid item at index $idx. Require quantity and unit_price.",
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             txnRespond(400, "Invalid item at index $idx. Require quantity and unit_price.");
         }
 
-        $quantity   = (int)$it['quantity'];
-        $unit_price = (float)$it['unit_price'];
+        $quantity   = txnWholeNumber($it['quantity'], 1, TXN_MAX_QTY) ?? 0;
+        $unit_price = txnWholeNumber($it['unit_price'], 0, TXN_MAX_AMOUNT);
 
-        if ($quantity <= 0 || $unit_price < 0) {
+        if ($quantity <= 0 || $unit_price === null) {
             logApiError($conn, [
                 'error_level'   => 'error',
                 'http_status'   => 400,
@@ -339,7 +353,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => "Invalid item values at index $idx.",
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             txnRespond(400, "Invalid item values at index $idx.");
         }
@@ -375,6 +389,15 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             }
             $unit_price = $server_price;
         }
+        $unit_price = (int)round($unit_price);
+
+        // Online sale of a menu/package that is off, outside its hours or not for this channel is refused on the server too (A2-030).
+        if ($occurred_at === null && !$trust_client_price) {
+            $problem = sellableProblem($conn, $schema, $it, $sale_channel_for_check, new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')));
+            if ($problem !== null) {
+                txnRespond(409, $problem, ['reason' => 'not_sellable']);
+            }
+        }
 
         $subtotal = $quantity * $unit_price;
         $total_amount += $subtotal;
@@ -384,7 +407,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             'menu_id'    => $has_package ? null : (string)$it['menu_id'],
             'package_id' => $has_package ? (string)$it['package_id'] : null,
             'quantity'   => $quantity,
-            'unit_price' => (int)$unit_price,
+            'unit_price' => $unit_price,
         ];
 
         // Optional per-item modifiers (Outlet role sugar/ice customization). Only meaningful
@@ -394,29 +417,27 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
         if ($has_package) {
             // Expand package → individual menus
-            $pkg_id  = mysqli_real_escape_string($conn, $it['package_id']);
-            $pkgMenuRes = mysqli_query($conn,
-                "SELECT pm.menu_id FROM {$schema}.package_menu pm
+            $stmtPkg = $conn->prepare("SELECT pm.menu_id, m.price FROM {$schema}.package_menu pm
                  JOIN {$schema}.menu m ON m.menu_id = pm.menu_id
-                 WHERE pm.package_id = '$pkg_id' AND m.is_active = 1"
-            );
+                 WHERE pm.package_id = ? AND m.is_active = 1");
+            $stmtPkg->bind_param('s', $it['package_id']);
+            $stmtPkg->execute();
+            $pkg_menus = $stmtPkg->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmtPkg->close();
 
-            if (!$pkgMenuRes || mysqli_num_rows($pkgMenuRes) === 0) {
+            if (!$pkg_menus) {
                 txnRespond(404, "package_id '{$it['package_id']}' not found or has no active menus");
             }
 
-            $pkg_menus   = mysqli_fetch_all($pkgMenuRes, MYSQLI_ASSOC);
-            $menu_count  = count($pkg_menus);
-
-            // Distribute subtotal across menus (first row gets remainder)
-            $per_menu    = (int)floor($subtotal / $menu_count);
-            $remainder   = $subtotal - $per_menu * $menu_count;
+            // The package price is spread over its component menus in proportion to their own prices, so "menu terlaris" and revenue
+            // per menu are not skewed towards the cheap or the expensive component (A2-042). Remainder rupiah go to the first row.
+            $pkg_shares = moneySplitProportional($subtotal, array_column($pkg_menus, 'price'));
 
             foreach ($pkg_menus as $i => $pm) {
                 $prepared_items[] = [
                     'menu_id'    => $pm['menu_id'],
                     'quantity'   => $quantity,
-                    'subtotal'   => $i === 0 ? $per_menu + $remainder : $per_menu,
+                    'subtotal'   => $pkg_shares[$i],
                     'package_id' => $it['package_id'],
                     'sugar_level' => null,
                     'ice_level'   => null,
@@ -464,7 +485,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             $conn, $schema, (string)$company_id, promoResolveRoleName($conn, $role),
             $input['transaction_date'] ?? null, $promo_lines,
             ['channel' => in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null,
-             'allow_past' => promoIsManagerRole(promoResolveRoleName($conn, $role))]
+             'allow_past' => $occurred_at !== null || promoIsManagerRole($role)]
         );
         $discount_amount = $promo_result['discount_amount'];
         $promo_applied = $promo_result['applied'];
@@ -485,7 +506,11 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $voucher_discount = 0;
     $sale_channel = in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null;
     if ($voucher_code !== '') {
+        voucherGuessGate($username ?? null);
         $voucher_row = voucherFindByCode($conn, $schema, $voucher_code);
+        if (!$voucher_row) {
+            voucherGuessMiss($username ?? null);
+        }
         $cart_after_promo = $promo_result['lines'] ?? voucherPlainCart($promo_lines);
         $ve = $voucher_row
             ? voucherEvaluate($conn, $schema, $voucher_row, (string)$company_id, $sale_channel, $cart_after_promo,
@@ -522,20 +547,20 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         }
     }
 
-        // --- Payment breakdown (cash / qris) ---
+    // --- Payment breakdown (cash / qris) ---
+    // A sale that is free after discounts (a 100% voucher, a complimentary bundle) has a total of 0 and needs no payment rows (A2-016).
+    // Any other sale must bring at least one payment, and every payment must be a positive whole amount.
     $payments = $input['payments'] ?? null;
+    $isFreeSale = (int)$total_amount === 0;
 
-    if (!$payments || !is_array($payments) || count($payments) === 0) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 400,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'POST',
-            'error_message' => "Invalid payload. Require payments array with at least one item.",
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
-        txnRespond(400, 'Invalid payload. Require payments array with at least one item.');
+    if ($payments !== null && !is_array($payments)) {
+        txnRespond(400, 'Invalid payload. payments must be an array.');
+    }
+    if (!$payments) {
+        if (!$isFreeSale) {
+            txnRespond(400, 'Invalid payload. Require payments array with at least one item.');
+        }
+        $payments = [];
     }
 
     $allowed_methods = ['cash', 'qris', 'edc_flazz']; // kalau nanti ada transfer, qris_midtrans tinggal tambahin
@@ -543,7 +568,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $total_paid = 0;
 
     foreach ($payments as $idx => $p) {
-        if (!isset($p['payment_method']) || !isset($p['amount'])) {
+        if (!is_array($p) || !isset($p['payment_method']) || !isset($p['amount']) || !is_string($p['payment_method'])) {
             logApiError($conn, [
                 'error_level'   => 'error',
                 'http_status'   => 400,
@@ -551,13 +576,13 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => "Invalid payment at index $idx. Require payment_method and amount.",
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             txnRespond(400, "Invalid payment at index $idx. Require payment_method and amount.");
         }
 
         $method = $p['payment_method'];
-        $amount = (int)$p['amount'];
+        $amount = txnWholeNumber($p['amount'], 1, TXN_MAX_AMOUNT) ?? 0;
 
         if (!in_array($method, $allowed_methods, true)) {
             logApiError($conn, [
@@ -567,7 +592,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => "Invalid payment_method at index $idx.",
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             txnRespond(400, "Invalid payment_method at index $idx.");
         }
@@ -580,14 +605,15 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => "Invalid payment amount at index $idx.",
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             txnRespond(400, "Invalid payment amount at index $idx.");
         }
 
         // Optional EDC receipt number ("No. Referensi"). Only kept for edc_flazz; ignored on other methods.
         $reference_no = null;
-        if ($method === 'edc_flazz' && isset($p['reference_no']) && trim((string)$p['reference_no']) !== '') {
+        // reference_no: the EDC approval code, or (optional, recommended) the QRIS reference / RRN the customer's receipt shows (A2-028).
+        if (in_array($method, ['edc_flazz', 'qris'], true) && isset($p['reference_no']) && is_scalar($p['reference_no']) && trim((string)$p['reference_no']) !== '') {
             $reference_no = trim((string)$p['reference_no']);
             if (mb_strlen($reference_no) > 50) {
                 txnRespond(400, "reference_no at index $idx must be at most 50 characters.");
@@ -618,7 +644,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             'method'        => 'POST',
             'error_message' => "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
             'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
+            'company_id'      => $token_company_id ?? null,
         ]);
         // With apply_promo, tell the POS what the server expects so it can refresh its numbers.
         txnRespond(400, "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
@@ -637,7 +663,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
     try {
         // Generate IDs
-        $transaction_id = $edit ? $edit['transaction_id'] : 'trx' . uniqid();
+        $transaction_id = $edit ? $edit['transaction_id'] : 'trx' . bin2hex(random_bytes(8));
         if ($edit) {
             foreach (['transaction_detail', 'transaction_payment', 'transaction_promo', 'voucher_usage', 'transaction'] as $table) {
                 $stmtClear = $conn->prepare("DELETE FROM {$schema}.$table WHERE transaction_id = ?");
@@ -651,8 +677,10 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         // as /pos/queue-next.php, inside this DB transaction so a failed sale doesn't burn a number.
         // The day is the real (DB) date, not transaction_date: the number goes on the ticket handed
         // out now. Dashboard entries by other roles are left NULL.
+        // An offline sale (occurred_at set) is synced later and its customer already holds the device's own "O-001" label, so it takes
+        // no number here: a number issued at sync time would be unseen by that customer and would push the queue of those waiting (A2-045).
         $queue_number = null;
-        if (!$edit && in_array($creatorRoleName, QUEUE_NUMBER_ROLES, true)) {
+        if (!$edit && $occurred_at === null && in_array($creatorRoleName, QUEUE_NUMBER_ROLES, true)) {
             $stmtQueue = $conn->prepare("INSERT INTO {$schema}.pos_queue_counter (company_id, queue_date, counter) VALUES (?, CURDATE(), LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE counter = LAST_INSERT_ID(counter + 1)");
             if (!$stmtQueue) {
                 throw new Exception('Prepare queue number failed: ' . $conn->error);
@@ -683,7 +711,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => 'Prepare header failed: ' . $conn->error,
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             throw new Exception('Prepare header failed: ' . $conn->error);
         }
@@ -702,7 +730,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => 'Execute header failed: ' . $stmtHeader->error,
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             throw new Exception('Execute header failed: ' . $stmtHeader->error);
         }
@@ -737,8 +765,12 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
         if ($edit) {
             // Keep who and when it was originally recorded.
-            $stmtKeep = $conn->prepare("UPDATE {$schema}.transaction SET created_at = ?, created_by = ?, queue_number = ?, session_id = ?, latitude = ?, longitude = ?, source_type = ? WHERE transaction_id = ?");
-            $stmtKeep->bind_param('ssisddss', $edit['created_at'], $edit['created_by'], $edit['queue_number'], $edit['session_id'], $edit['latitude'], $edit['longitude'], $edit['source_type'], $transaction_id);
+            // client_transaction_id and the sync facts stay too: an edit rewrites the row, and without them a later retry of the
+            // same offline sale would not be recognised as a duplicate and would be saved twice (A2-011).
+            $stmtKeep = $conn->prepare("UPDATE {$schema}.transaction SET created_at = ?, created_by = ?, queue_number = ?, session_id = ?, latitude = ?, longitude = ?, source_type = ?, client_transaction_id = ?, synced_at = ?, sync_diff_amount = ?, stock_overrun = ? WHERE transaction_id = ?");
+            $keepOverrun = (int)($edit['stock_overrun'] ?? 0);
+            $keepDiff = isset($edit['sync_diff_amount']) ? (int)$edit['sync_diff_amount'] : null;
+            $stmtKeep->bind_param('ssisddsssiis', $edit['created_at'], $edit['created_by'], $edit['queue_number'], $edit['session_id'], $edit['latitude'], $edit['longitude'], $edit['source_type'], $edit['client_transaction_id'], $edit['synced_at'], $keepDiff, $keepOverrun, $transaction_id);
             $stmtKeep->execute();
             $stmtKeep->close();
         }
@@ -777,14 +809,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => 'Prepare detail failed: ' . $conn->error,
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             throw new Exception('Prepare detail failed: ' . $conn->error);
         }
 
         $response_items = [];
         foreach ($prepared_items as $pi) {
-            $detail_id = 'trd' . uniqid();
+            $detail_id = 'trd' . bin2hex(random_bytes(8));
             $menu_id = $pi['menu_id'];
             $qty = $pi['quantity'];
             $subtotal = $pi['subtotal'];
@@ -807,7 +839,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                     'method'        => 'POST',
                     'error_message' => 'Execute detail failed: ' . $stmtDetail->error,
                     'user_identifier' => $username ?? null,
-                    'company_id'      => $decoded->company_id ?? null,
+                    'company_id'      => $token_company_id ?? null,
                 ]);
                 throw new Exception('Execute detail failed: ' . $stmtDetail->error);
             }
@@ -837,13 +869,13 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 'method'        => 'POST',
                 'error_message' => 'Prepare payment failed: ' . $conn->error,
                 'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
+                'company_id'      => $token_company_id ?? null,
             ]);
             throw new Exception('Prepare payment failed: ' . $conn->error);
         }
 
         foreach ($prepared_payments as $pay) {
-            $payment_id = 'pay' . uniqid();
+            $payment_id = 'pay' . bin2hex(random_bytes(8));
             $method = $pay['payment_method'];
             $amount = $pay['amount'];
             $reference_no = $pay['reference_no'];
@@ -857,7 +889,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                     'method'        => 'POST',
                     'error_message' => 'Execute payment failed: ' . $stmtPayment->error,
                     'user_identifier' => $username ?? null,
-                    'company_id'      => $decoded->company_id ?? null,
+                    'company_id'      => $token_company_id ?? null,
                 ]);
                 throw new Exception('Execute payment failed: ' . $stmtPayment->error);
             }
@@ -866,7 +898,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         // Audit which promo discounted this sale (promo_name is a snapshot; see promo_migration.sql).
         if ($promo_applied && $promo_discount > 0) {
             $stmtPromo = $conn->prepare("INSERT INTO {$schema}.transaction_promo (transaction_promo_id, transaction_id, promo_id, promo_name, applications, discount_amount) VALUES (?, ?, ?, ?, ?, ?)");
-            $promo_row_id = 'trp' . uniqid();
+            $promo_row_id = 'trp' . bin2hex(random_bytes(8));
             $promo_id = $promo_applied['promo_id'];
             $promo_name = $promo_applied['promo_name'];
             $promo_applications = $promo_applied['applications'];
@@ -882,7 +914,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
         // compute total cups (exclude certain menu IDs, e.g. non-cup items)
         $total_cups = 0;
-        $excluded_menu_ids = ['menu696797b22ff84', 'menu696797bda43f6']; // tidak dihitung sebagai cup
+        $excluded_menu_ids = BUSINESS_NON_CUP_MENU_IDS; // not counted as a cup
 
         foreach ($prepared_items as $pi) {
             if (!in_array($pi['menu_id'], $excluded_menu_ids, true)) {
@@ -902,6 +934,22 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                     throw new Exception('Execute stock overrun flag failed: ' . $stmtOverrun->error);
                 }
                 $stmtOverrun->close();
+            }
+            // A sale that arrives late (it happened BEFORE sales already saved) can push those over the stock. Look at the sales of the
+            // session that happened after this one and flag the ones that now go over, so the result does not depend on the order the
+            // device sent them in (A2-014).
+            $stmtLater = $conn->prepare("SELECT transaction_id FROM {$schema}.transaction WHERE session_id = (SELECT session_id FROM {$schema}.transaction WHERE transaction_id = ?) AND transaction_id <> ? AND stock_overrun = 0 AND synced_at IS NOT NULL AND (created_at > (SELECT created_at FROM {$schema}.transaction WHERE transaction_id = ?) OR (created_at = (SELECT created_at FROM {$schema}.transaction WHERE transaction_id = ?) AND transaction_id > ?)) LIMIT 100");
+            $stmtLater->bind_param('sssss', $transaction_id, $transaction_id, $transaction_id, $transaction_id, $transaction_id);
+            $stmtLater->execute();
+            $laterIds = array_column($stmtLater->get_result()->fetch_all(MYSQLI_NUM), 0);
+            $stmtLater->close();
+            foreach ($laterIds as $laterId) {
+                if (offlineStockOverrun($conn, $schema, $laterId)) {
+                    $stmtFlag = $conn->prepare("UPDATE {$schema}.transaction SET stock_overrun = 1 WHERE transaction_id = ?");
+                    $stmtFlag->bind_param('s', $laterId);
+                    $stmtFlag->execute();
+                    $stmtFlag->close();
+                }
             }
         }
 
@@ -963,7 +1011,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                                     $ownerEmail   = $ownerEmailRow['email'];
                                     $emailSubject = 'Rekap Penjualan Raki Coffee - ' . date('d M Y');
                                     $emailBody    = "<p>Halo!</p>"
-                                        . "<p>Berikut adalah rekap penjualan <strong>Raki Coffee</strong> hari ini oleh <strong>{$username}</strong>:</p>"
+                                        . "<p>Berikut adalah rekap penjualan <strong>Raki Coffee</strong> hari ini oleh <strong>" . htmlspecialchars((string)$username, ENT_QUOTES, 'UTF-8') . "</strong>:</p>"
                                         . "<p><strong>Total Penjualan:</strong> Rp " . number_format($total_amount, 0, ',', '.') . "</p>"
                                         . "<p><strong>Jumlah Cup:</strong> {$total_cups} cup</p>"
                                         . "<p>Detail lengkap dapat dilihat melalui <strong>Dashboard Raki</strong>.</p>"
@@ -987,7 +1035,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             'transaction_id' => $transaction_id,
             'company_id' => $company_id,
             'transaction_date' => $transaction_date,
-            'total_amount' => $total_amount,
+            'total_amount' => (int)$total_amount,
             'queue_number' => $queue_number,
             'items' => $response_items,
         ];
@@ -1019,8 +1067,32 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     } catch (TransactionReply $reply) {
         $conn->rollback();
         throw $reply;
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
+        // Throwable, not Exception: a TypeError / DivisionByZeroError after begin_transaction() must not leave the transaction open
+        // on the shared connection (A2-017).
         $conn->rollback();
+        // Two requests with the same client_transaction_id raced and this one lost on the unique key: it is a retry, so answer
+        // "already saved" with the winner's data instead of a 500 (A2-011).
+        if ($client_transaction_id !== null && $e instanceof mysqli_sql_exception && (int)$e->getCode() === 1062 && str_contains($e->getMessage(), 'uq_transaction_client_id')) {
+            $stmtDup = $conn->prepare("SELECT transaction_id, transaction_date, total_amount, queue_number, stock_overrun FROM {$schema}.transaction WHERE company_id = ? AND client_transaction_id = ? LIMIT 1");
+            $stmtDup->bind_param('ss', $company_id, $client_transaction_id);
+            $stmtDup->execute();
+            $dup = $stmtDup->get_result()->fetch_assoc();
+            $stmtDup->close();
+            if ($dup) {
+                txnRespond(200, 'Transaction already saved', [
+                    'transaction_id' => $dup['transaction_id'],
+                    'company_id' => $company_id,
+                    'transaction_date' => $dup['transaction_date'],
+                    'total_amount' => moneyInt($dup['total_amount']),
+                    'queue_number' => $dup['queue_number'] !== null ? (int)$dup['queue_number'] : null,
+                    'client_transaction_id' => $client_transaction_id,
+                    'stock_overrun' => (bool)$dup['stock_overrun'],
+                    'duplicate' => true,
+                ]);
+            }
+        }
+        if ($e instanceof ApiException) { throw $e; }
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 500,
@@ -1029,6 +1101,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             'error_message' =>  $e->getMessage(),
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
+            'exception'       => $e,
          ]);
         txnRespond(500, 'Failed to create transaction');
     }

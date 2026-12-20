@@ -8,11 +8,6 @@ require_once '../log.php';
 
 date_default_timezone_set('Asia/Jakarta');
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function formatIndoDateTime($datetimeStr) {
     if (!$datetimeStr) return $datetimeStr;
 
@@ -33,7 +28,7 @@ function formatIndoDateTime($datetimeStr) {
 
 function endSession($conn, $schema, $input, $token_username, $decoded) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
-    if (!$input || !isset($input['cash_end'])) {
+    if (!is_array($input) || !isset($input['cash_end'])) {
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 400,
@@ -46,9 +41,12 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
         jsonResponse(400, 'cash_end is required');
     }
 
+    if (!is_int($input['cash_end']) && !(is_string($input['cash_end']) && preg_match('/^-?\d{1,12}$/', $input['cash_end']))) {
+        jsonResponse(400, 'cash_end must be a whole number of rupiah');
+    }
     $cash_end = (int)$input['cash_end'];
 
-    if ($cash_end < 0) {
+    if ($cash_end < 0 || $cash_end > 1000000000) {
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 400,
@@ -143,15 +141,27 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
     $rPay = $stmtPay->get_result();
     $stmtPay->close();
 
+    // Cash is cash only. A card (EDC) payment never enters the drawer, so it must not count towards the cash the driver should be holding;
+    // setoran/day.php uses the same definition (A2-023).
     $total_cash = 0;
+    $total_edc = 0;
     $total_qris = 0;
+    $total_other = 0;
 
     while ($row = $rPay->fetch_assoc()) {
-        if ($row['payment_method'] === 'cash' || $row['payment_method'] === 'edc_flazz') $total_cash += (int)$row['total'];
-        if ($row['payment_method'] === 'qris') $total_qris += (int)$row['total'];
+        $amount = (int)$row['total'];
+        switch ($row['payment_method']) {
+            case 'cash': $total_cash += $amount; break;
+            case 'edc_flazz': $total_edc += $amount; break;
+            case 'qris': $total_qris += $amount; break;
+            default: $total_other += $amount; // transfer, qris_midtrans
+        }
     }
 
-    $total_sales = $total_cash + $total_qris;
+    $total_sales = $total_cash + $total_edc + $total_qris + $total_other;
+    // What should be in the drawer, and how far off it is (positive = more than expected, negative = short).
+    $expected_cash = $cash_start + $total_cash;
+    $cash_variance = $cash_end - $expected_cash;
 
     // Duration
     $ended_at = date('Y-m-d H:i:s');
@@ -165,26 +175,36 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
     // ---- Close session ----
     $conn->begin_transaction();
     try {
-        $stmtEnd = $conn->prepare("UPDATE {$schema}.work_session SET ended_at = ?, cash_end = ?, status = 'closed' WHERE session_id = ?");
-        if (!$stmtEnd) {
-            throw new Exception('Failed to prepare session update');
-        }
+        // status = 'active' in the WHERE: two taps on "Selesai" close the shift once, the second finds nothing to close.
+        $stmtEnd = $conn->prepare("UPDATE {$schema}.work_session SET ended_at = ?, cash_end = ?, status = 'closed' WHERE session_id = ? AND status = 'active'");
         $stmtEnd->bind_param('sis', $ended_at, $cash_end, $session_id);
-        if (!$stmtEnd->execute()) {
-            $stmtEnd->close();
-            throw new Exception('Failed to close session');
-        }
+        $stmtEnd->execute();
+        $closed = $stmtEnd->affected_rows === 1;
         $stmtEnd->close();
+        if (!$closed) {
+            $conn->rollback();
+            jsonResponse(409, 'Sesi sudah ditutup');
+        }
+
+        // Stock left per menu, written once at the close so the history page (session/history.php) has it (A2-024).
+        $stmtQty = $conn->prepare("UPDATE {$schema}.work_session_stock s
+            SET s.qty_end = GREATEST(0, s.qty_start - COALESCE((SELECT SUM(td.quantity) FROM {$schema}.`transaction` t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id WHERE t.session_id = s.session_id AND td.menu_id = s.menu_id), 0))
+            WHERE s.session_id = ?");
+        $stmtQty->bind_param('s', $session_id);
+        $stmtQty->execute();
+        $stmtQty->close();
 
         $conn->commit();
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         $conn->rollback();
+        if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 500,
             'endpoint'      => '/session/end.php',
             'method'        => 'POST',
             'error_message' => $e->getMessage(),
+            'exception'     => $e,
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => $decoded->company_id ?? null,
         ]);
@@ -221,13 +241,27 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
             . "Cup terjual: $total_cup_sold\n"
             . "Total transaksi: $total_trx\n\n"
             . "Cash: Rp " . number_format($total_cash, 0, ',', '.') . "\n"
+            . ($total_edc > 0 ? "EDC: Rp " . number_format($total_edc, 0, ',', '.') . "\n" : '')
             . "QRIS: Rp " . number_format($total_qris, 0, ',', '.') . "\n"
+            . ($total_other > 0 ? "Lainnya: Rp " . number_format($total_other, 0, ',', '.') . "\n" : '')
             . "Total: Rp " . number_format($total_sales, 0, ',', '.') . "\n\n"
             . "Cash awal: Rp " . number_format($cash_start, 0, ',', '.') . "\n"
+            . "Cash seharusnya: Rp " . number_format($expected_cash, 0, ',', '.') . " (awal + penjualan tunai)\n"
             . "Cash akhir: Rp " . number_format($cash_end, 0, ',', '.') . "\n"
-            . "Selisih: Rp " . number_format(($cash_end - $cash_start), 0, ',', '.');
+            . "Selisih kas: " . ($cash_variance < 0 ? '-' : ($cash_variance > 0 ? '+' : '')) . "Rp " . number_format(abs($cash_variance), 0, ',', '.');
 
-        sendWhatsAppText($chatId, $text);
+        // Sent after the answer: WAHA can take up to 10 s, and the driver should not wait for it. Under php-fpm the response is
+        // flushed first (fastcgi_finish_request); under the built-in server it is simply the last thing the script does (A2-050).
+        register_shutdown_function(static function () use ($chatId, $text): void {
+            if (function_exists('fastcgi_finish_request')) {
+                fastcgi_finish_request();
+            }
+            try {
+                sendWhatsAppText($chatId, $text);
+            } catch (Throwable $e) {
+                error_log('Rekap sesi WhatsApp gagal (sesi tetap tertutup): ' . $e->getMessage());
+            }
+        });
     }
 
     jsonResponse(200, 'Session closed successfully', [
@@ -239,10 +273,14 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
         'total_cup_sold' => $total_cup_sold,
         'total_transaction' => $total_trx,
         'total_cash' => $total_cash,
+        'total_edc' => $total_edc,
         'total_qris' => $total_qris,
+        'total_other' => $total_other,
         'total_sales' => $total_sales,
         'cash_start' => $cash_start,
         'cash_end' => $cash_end,
+        'expected_cash' => $expected_cash,
+        'cash_variance' => $cash_variance,
     ]);
 }
 
@@ -255,7 +293,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 switch ($method) {
     case 'POST':
-        $input = json_decode(file_get_contents('php://input'), true);
+        $input = readJsonBody();
         endSession($conn, $schema, $input, $token_username, $decoded);
         break;
     default:

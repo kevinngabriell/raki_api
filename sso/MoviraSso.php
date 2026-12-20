@@ -99,8 +99,11 @@ function movira_sso_verify(string $assertion, string $expectedAppId): array
 
     if (($claims['iss'] ?? '') !== $issuer)        throw new MoviraSsoException('Invalid assertion issuer');
     if (($claims['aud'] ?? '') !== $expectedAppId) throw new MoviraSsoException('Assertion is not for this application');
-    if (($claims['exp'] ?? 0) < $now - $leeway)    throw new MoviraSsoException('Assertion expired');
-    if (($claims['nbf'] ?? 0) > $now + $leeway)    throw new MoviraSsoException('Assertion not yet valid');
+    // exp and nbf must be real numbers: PHP 8 compares "abc" < 5 as a string comparison, which proves nothing (A1-034).
+    if (!isset($claims['exp']) || !is_int($claims['exp']) && !is_float($claims['exp'])) throw new MoviraSsoException('Malformed assertion');
+    if (isset($claims['nbf']) && !is_int($claims['nbf']) && !is_float($claims['nbf']))   throw new MoviraSsoException('Malformed assertion');
+    if ($claims['exp'] < $now - $leeway)                   throw new MoviraSsoException('Assertion expired');
+    if (($claims['nbf'] ?? 0) > $now + $leeway)            throw new MoviraSsoException('Assertion not yet valid');
     foreach (['jti', 'sub', 'app_user_id'] as $required) {
         if (empty($claims[$required]) || !is_string($claims[$required])) {
             throw new MoviraSsoException('Malformed assertion');
@@ -153,7 +156,8 @@ function movira_sso_load_user(mysqli $conn, string $coreSchema, array $claims): 
     $company = $claims['company_id'] ?? null;
 
     $stmt = $conn->prepare(
-        "SELECT * FROM $schema.app_user
+        "SELECT user_id, username, company_id, app_role_id, account_status, language, first_name
+           FROM $schema.app_user
           WHERE user_id = ? AND app_id = ? AND identity_id = ? AND company_id <=> ?
             AND account_status = 'verified'
           LIMIT 1"
@@ -161,6 +165,7 @@ function movira_sso_load_user(mysqli $conn, string $coreSchema, array $claims): 
     $stmt->bind_param('ssss', $claims['app_user_id'], $claims['aud'], $claims['sub'], $company);
     $stmt->execute();
     $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
 
     if (!$row) {
         throw new MoviraSsoException('No active account for this application', 403);

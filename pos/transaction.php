@@ -246,6 +246,19 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
         jsonResponse(400, "Total payment (cash + qris) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount");
     }
 
+    // The stock check and the insert run in ONE transaction that holds the session row: two sales of the same shift queue up here, so
+    // the last cup cannot be sold twice (A2-020). An early reject below leaves the transaction open only until the request ends, which rolls it back.
+    $conn->begin_transaction();
+    $stmtLock = $conn->prepare("SELECT session_id FROM {$schema}.work_session WHERE session_id = ? AND status = 'active' FOR UPDATE");
+    $stmtLock->bind_param('s', $session_id);
+    $stmtLock->execute();
+    $locked = $stmtLock->get_result()->fetch_assoc();
+    $stmtLock->close();
+    if (!$locked) {
+        $conn->rollback();
+        jsonResponse(400, 'No active session found');
+    }
+
     foreach ($prepared_items as $pi) {
         $menu_id = $pi['menu_id'];
         $qtyReq  = (int)$pi['quantity'];
@@ -307,11 +320,10 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
         }
     }
 
-    // 5) Insert transaction (header/detail/payment) in one DB transaction
-    $conn->begin_transaction();
+    // 5) Insert transaction (header/detail/payment) in the same DB transaction
 
     try {
-        $transaction_id = 'trx' . uniqid();
+        $transaction_id = 'trx' . bin2hex(random_bytes(8));
         $transaction_date = date('Y-m-d H:i:s');
 
         $sqlHeader = "INSERT INTO {$schema}.transaction (transaction_id, session_id, company_id, transaction_date, total_amount, latitude, longitude, created_at, created_by, updated_at, updated_by, total_item) VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), ?, NOW(), ?, ?)";
@@ -369,7 +381,7 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
 
         $response_items = [];
         foreach ($prepared_items as $pi) {
-            $detail_id = 'trd' . uniqid();
+            $detail_id = 'trd' . bin2hex(random_bytes(8));
             $menu_id = $pi['menu_id'];
             $qty = (int)$pi['quantity'];
             $subtotal = (int)$pi['subtotal'];
@@ -416,7 +428,7 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
         }
 
         foreach ($prepared_payments as $pay) {
-            $payment_id = 'pay' . uniqid();
+            $payment_id = 'pay' . bin2hex(random_bytes(8));
             $method = $pay['payment_method'];
             $amount = (int)$pay['amount'];
 
@@ -450,14 +462,16 @@ function createPOSTransacton($conn, $schema, $input, $username, $decoded){
             'payments' => $prepared_payments,
         ]);
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         $conn->rollback();
+        if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 500,
             'endpoint'      => '/pos/transaction.php',
             'method'        => 'POST',
             'error_message' => $e->getMessage(),
+            'exception'     => $e,
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => $decoded->company_id ?? null,
         ]);
@@ -496,13 +510,15 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn ?? null, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/pos/transaction.php',
         'method'        => 'POST',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

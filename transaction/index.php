@@ -93,7 +93,7 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
                 'company_id' => $row['company_id'],
                 'transaction_date' => $row['transaction_date'],
                 'total_item' => $row['total_item'],
-                'total_amount' => (float)$row['total_amount'],
+                'total_amount' => moneyInt($row['total_amount']), // whole rupiah in every response (A2-047)
                 'created_at' => $row['created_at'],
                 'created_by' => $row['created_by'],
                 'updated_at' => $row['updated_at'],
@@ -111,7 +111,7 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
                 'package_id' => $row['package_id'],
                 'package_name' => $row['package_name'],
                 'quantity' => (int)$row['quantity'],
-                'subtotal' => (float)$row['subtotal'],
+                'subtotal' => moneyInt($row['subtotal']),
                 'sugar_level' => $row['sugar_level'],
                 'ice_level' => $row['ice_level'],
             ];
@@ -123,7 +123,7 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
         if ($paymentKey !== null && !isset($seenPayments[$paymentKey])) {
             $payments[] = [
                 'payment_method' => $row['payment_method'],
-                'amount' => $row['amount'],
+                'amount' => moneyInt($row['amount']),
                 'reference_no' => $row['reference_no'],
             ];
             $seenPayments[$paymentKey] = true;
@@ -143,10 +143,12 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     $limit = pageLimit($limit);
     if ($page < 1) { $page = 1; }
 
+    $page = pageNumber($page);
+
     $offset = ($page - 1) * $limit;
 
     // company yang ingin di-exclude ketika tidak ada filter company_id
-    $excludedCompanyId = 'company691b31b41ea7b';
+    $excludedCompanyId = ACCESS_DEV_COMPANY_ID;
 
     // Apakah ada filter company_id?
     $hasCompanyFilter = !empty($company_id);
@@ -306,12 +308,7 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
 
     $response = [
         'transactions' => $transactions,
-        'pagination' => [
-            'total' => (int)$total,
-            'page' => (int)$page,
-            'limit' => (int)$limit,
-            'total_pages' => $limit > 0 ? ceil($total / $limit) : 0,
-        ]
+        'pagination' => paginationMeta((int)$total, (int)$page, (int)$limit)
     ];
 
     jsonResponse(200, 'Success', $response);
@@ -390,14 +387,16 @@ function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $r
         $conn->commit();
         setoranReopen($conn, $schema, $trx['company_id'], $trx['transaction_date']);
         jsonResponse(200, 'Transaction deleted successfully');
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         $conn->rollback();
+        if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 500,
             'endpoint'      => '/transaction/index.php',
             'method'        => 'DELETE',
             'error_message' => 'Failed to delete transaction: ' . $e->getMessage(),
+            'exception'     => $e,
         ]);
         jsonResponse(500, 'Failed to delete transaction');
     }
@@ -405,11 +404,6 @@ function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $r
 
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
 
 try {
     $decoded = requireAuth();
@@ -423,8 +417,6 @@ try {
 
     switch($method){
         case 'POST':
-            if (stripos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') === false) {
-            }
             $input = json_decode(file_get_contents('php://input'), true);
             if (json_last_error() !== JSON_ERROR_NONE) {
                 jsonResponse(400, 'Invalid JSON body');
@@ -485,15 +477,17 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/transaction/index.php',
         'method'        => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
     ]);
 
     jsonResponse(500, 'Internal Server Error');

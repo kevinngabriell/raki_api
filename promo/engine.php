@@ -5,17 +5,19 @@
 // The first half is pure (no DB, no clock) so it can be unit-tested; see
 // promo/tests/engine_test.php. The loaders below it read the rules.
 
+require_once __DIR__ . '/../core/Access.php';
+
 const PROMO_TIMEZONE = 'Asia/Jakarta';
 const PROMO_TYPE_BUY_N_NOMINAL_OFF = 'buy_n_nominal_off';
 const PROMO_TYPE_PERCENT_OFF = 'percent_off';             // discount_amount = percent of the eligible subtotal
 const PROMO_TYPE_NOMINAL_OFF_PER_ITEM = 'nominal_off_per_item'; // discount_amount rupiah off every eligible item
 const PROMO_TYPES = [PROMO_TYPE_BUY_N_NOMINAL_OFF, PROMO_TYPE_PERCENT_OFF, PROMO_TYPE_NOMINAL_OFF_PER_ITEM];
 
-// app_role.role_name values allowed to create/edit/delete promos. Owner: any outlets; Mitra: forced to their own.
-const PROMO_MANAGER_ROLES = ['Owner', 'Mitra/Franchise'];
+// Who may create/edit/delete promos: Owner (any outlets) and Mitra (forced to their own), decided by role id like everywhere else (core/Access.php, A2-036).
+const PROMO_MANAGER_ROLES = ['Owner', 'Mitra/Franchise']; // names, for the 403 message only
 
 // RAKI's app_id in movira_core.app (same literal as account/login.php).
-const PROMO_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
+const PROMO_APP_ID = ACCOUNT_RAKI_APP_ID;
 
 function promoRupiah(int $amount): string {
     return 'Rp ' . number_format($amount, 0, ',', '.');
@@ -81,6 +83,10 @@ function promoAllocate(int $discount, array $eligibleSubtotals): array {
     $total = array_sum($eligibleSubtotals);
     $shares = [];
     $given = 0;
+    if ($total <= 0 || $discount <= 0) {
+        // Nothing to spread over (all eligible lines are free, or no discount): a zero total used to divide by zero (A2-015).
+        return array_map(fn() => 0, $eligibleSubtotals);
+    }
     foreach ($eligibleSubtotals as $index => $subtotal) {
         $shares[$index] = intdiv($discount * $subtotal, $total);
         $given += $shares[$index];
@@ -379,8 +385,9 @@ function promoResolveRoleName(mysqli $conn, ?string $appRoleId): ?string {
     return $row['role_name'] ?? null;
 }
 
-function promoIsManagerRole(?string $roleName): bool {
-    return $roleName !== null && in_array($roleName, PROMO_MANAGER_ROLES, true);
+// $appRoleId is the token's role id (not the role name).
+function promoIsManagerRole(?string $appRoleId): bool {
+    return $appRoleId === ACCESS_ROLE_OWNER || $appRoleId === ACCESS_ROLE_MITRA;
 }
 
 // 'outlet,abang' => ['outlet','abang']; NULL / '' => [] (every channel).
@@ -439,15 +446,14 @@ function promoLoadActive(mysqli $conn, string $schema, string $companyId): array
         return [];
     }
 
-    $stmt = $conn->prepare(
-        "SELECT pc.promo_id, pc.condition_type, pc.condition_value
-         FROM {$schema}.promo_condition pc
-         JOIN {$schema}.promo p ON p.promo_id = pc.promo_id
-         WHERE p.is_active = 1 AND p.is_archived = 0"
-    );
+    // Only the conditions of the promos selected above (this outlet's), not every outlet's (A2-033).
+    $ids = array_keys($promos);
+    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = $conn->prepare("SELECT pc.promo_id, pc.condition_type, pc.condition_value FROM {$schema}.promo_condition pc WHERE pc.promo_id IN ($placeholders)");
     if (!$stmt) {
         throw new Exception('Prepare promo condition load failed: ' . $conn->error);
     }
+    $stmt->bind_param(str_repeat('s', count($ids)), ...$ids);
     $stmt->execute();
     foreach ($stmt->get_result() as $row) {
         if (isset($promos[$row['promo_id']])) {

@@ -46,7 +46,9 @@ check('verified is not nonaktif', accountIsNonaktif('verified'), false);
 check('register rejects shared default password', isset(accountValidateRegistration(['username'=>'a.b','password'=>'RAKI12345','full_name'=>'A','phone_number'=>'6281234567890','email'=>'a@b.co'])['error']), true);
 check('verified allowed', accountStatusBlockMessage('verified'), null);
 check('NULL (existing users) allowed', accountStatusBlockMessage(null), null);
-check('unknown legacy value allowed', accountStatusBlockMessage('verified'), null);
+check('waiting_payment is not verified, so refused (A1-015)', accountStatusBlockMessage('waiting_payment'), 'Akun kamu belum aktif. Hubungi admin RAKI.');
+check('unknown status refused (allowlist)', accountStatusBlockMessage('banned'), 'Akun kamu belum aktif. Hubungi admin RAKI.');
+check('empty status (pre-registration row) allowed', accountStatusBlockMessage(''), null);
 
 // --- phone ---
 check('phone: 62 kept', accountNormalizePhone('6281234567890'), '6281234567890');
@@ -103,17 +105,18 @@ check('non-string first_name rejected', $upd(['first_name' => ['x']])['error'], 
 check('non-array body rejected', isset(accountValidateProfileUpdate(null, $me)['error']), true);
 
 // --- roles ---
-check('Outlet grantable', accountIsGrantableRole('Outlet'), true);
-check('Abang grantable', accountIsGrantableRole('Abang'), true);
-check('Mitra grantable', accountIsGrantableRole('Mitra'), true);
-check('Mitra/Franchise grantable', accountIsGrantableRole('Mitra/Franchise'), true);
-check('Owner not grantable', accountIsGrantableRole('Owner'), false);
-check('Customer not grantable', accountIsGrantableRole('Customer'), false);
+// Roles are matched by id, never by name (A1-015).
+check('Outlet grantable', accountIsGrantableRole('app_role6a2d1c8e22260'), true);
+check('Abang grantable', accountIsGrantableRole('app_role6902bc0cbb991'), true);
+check('Mitra/Franchise grantable', accountIsGrantableRole('app_role6902bc0633f27'), true);
+check('Owner not grantable', accountIsGrantableRole('app_role6902bbb67a429'), false);
+check('Customer not grantable', accountIsGrantableRole('app_role690a9cda69b46'), false);
+check('a role merely NAMED like a grantable one is not grantable', accountIsGrantableRole('Outlet Admin'), false);
 check('null not grantable', accountIsGrantableRole(null), false);
-check('Owner is manager', accountIsManagerRole('Owner'), true);
-check('Mitra is manager', accountIsManagerRole('Mitra'), true);
-check('Outlet is not manager', accountIsManagerRole('Outlet'), false);
-check('Abang is not manager', accountIsManagerRole('Abang'), false);
+check('Owner is manager', accountIsManagerRole('app_role6902bbb67a429'), true);
+check('Mitra is manager', accountIsManagerRole('app_role6902bc0633f27'), true);
+check('Outlet is not manager', accountIsManagerRole('app_role6a2d1c8e22260'), false);
+check('Abang is not manager', accountIsManagerRole('app_role6902bc0cbb991'), false);
 
 // --- forgot password ---
 check('shared password blocked', accountIsBlockedPassword('raki12345'), true);
@@ -145,8 +148,8 @@ check('mitra business name kept', accountValidateRegistration(array_merge($base,
 check('mitra without business name rejected', accountValidateRegistration(array_merge($base, ['business_name'=>' ']))['error'], 'Nama outlet wajib diisi.');
 check('mitra business name too long rejected', accountValidateRegistration(array_merge($base, ['business_name'=>str_repeat('a', 101)]))['error'], 'Nama outlet maksimal 100 karakter.');
 check('abang does not need business name', isset(accountValidateRegistration(array_merge($base, ['account_type'=>'abang','company_code'=>'KR74QX2M','business_name'=>'']))['data']), true);
-check('mitra role check', accountIsMitraRole('Franchise'), true);
-check('owner is not mitra role', accountIsMitraRole('Owner'), false);
+check('password over 72 bytes rejected (bcrypt would truncate it)', accountValidateRegistration(array_merge($base, ['password'=>str_repeat('a', 73)]))['error'], 'Password maksimal 72 karakter.');
+check('password with quote is accepted as typed', isset(accountValidateRegistration(array_merge($base, ['password'=>"pa'ss\\word1"]))['data']), true);
 
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

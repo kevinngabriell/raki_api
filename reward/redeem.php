@@ -7,15 +7,12 @@ require_once '../config.php';
 require_once '../log.php';
 require_once __DIR__ . '/../account/account_rules.php';
 
+// Bytes of randomness in a redemption code (2 hex characters per byte).
+const REDEEM_CODE_BYTES = 4;
+
+// resolveUserId() is accessResolveUserId() in core/Access.php, scoped to Raki's app_id (A2-046).
 function resolveUserId($conn, $username) {
-    $coreSchema = MOVIRA_CORE_SCHEMA;
-    $stmt = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? LIMIT 1");
-    $stmt->bind_param('s', $username);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    $stmt->close();
-    if (!$result || $result->num_rows === 0) return null;
-    return $result->fetch_assoc()['user_id'];
+    return accessResolveUserId($conn, (string)$username);
 }
 
 function getRedemptions($conn, $schema, $user_id, $company_id) {
@@ -85,10 +82,10 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
         $s->close();
     };
 
-    $redemption_code = strtoupper(substr(bin2hex(random_bytes(5)), 0, 8));
+    $redemption_code = strtoupper(bin2hex(random_bytes(REDEEM_CODE_BYTES))); // 8 hex characters, shown to the cashier
 
-    $redemption_id = 'redeem' . uniqid();
-    $ledger_id     = 'ledger' . uniqid();
+    $redemption_id = 'redeem' . bin2hex(random_bytes(8));
+    $ledger_id     = 'ledger' . bin2hex(random_bytes(8));
     $now           = getCurrentDateTimeJakarta();
     $notes         = $input['notes'] ?? null;
     $status        = 'pending';
@@ -134,7 +131,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
             $stmt->close();
             if ($inserted) break;
             if (!$dupCode || $attempt >= 5) throw new Exception('Failed to create redemption');
-            $redemption_code = strtoupper(substr(bin2hex(random_bytes(5)), 0, 8));
+            $redemption_code = strtoupper(bin2hex(random_bytes(REDEEM_CODE_BYTES))); // 8 hex characters, shown to the cashier
         }
 
         $stmt = $conn->prepare("INSERT INTO {$schema}.member_point_ledger
@@ -161,15 +158,17 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
         mysqli_commit($conn);
         $release_lock();
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         mysqli_rollback($conn);
         $release_lock();
+        if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 500,
             'endpoint'      => '/reward/redeem.php',
             'method'        => 'POST',
             'error_message' => $e->getMessage(),
+            'exception'     => $e,
         ]);
         jsonResponse(500, 'Redemption failed');
     }
@@ -216,7 +215,8 @@ function updateRedemption($conn, $schema, $input, $actor_username, $company_id) 
 
     $transitions = [
         'pending'  => ['approved', 'rejected', 'expired'],
-        'approved' => ['claimed', 'expired'],
+        // A manager can cancel a reward that was approved but cannot be handed over (out of stock, customer never came): points go back (A2-031).
+        'approved' => ['claimed', 'rejected', 'expired'],
     ];
     if (!in_array($status, $transitions[$redemption['status']] ?? [], true)) {
         mysqli_rollback($conn);
@@ -248,13 +248,16 @@ function updateRedemption($conn, $schema, $input, $actor_username, $company_id) 
         $values[] = $now;
     }
 
-    if ($status === 'rejected' && $redemption['status'] === 'pending') {
-        $ledger_id    = 'ledger' . uniqid();
+    // Points and stock go back when the reward is turned down, or when a request nobody answered runs out. An approved reward that
+    // expires keeps the points spent (a policy question, see KEPUTUSAN_CODE_REVIEW.md A2-031).
+    $refunds = $status === 'rejected' || ($status === 'expired' && $redemption['status'] === 'pending');
+    if ($refunds) {
+        $ledger_id    = 'ledger' . bin2hex(random_bytes(8));
         $refund_pts   = (int)$redemption['points_used'];
         $user_id      = $redemption['user_id'];
         $ledger_type  = 'adjustment';
         $ref_type     = 'redemption';
-        $refund_notes = 'Refund: rejected redemption';
+        $refund_notes = $status === 'rejected' ? 'Refund: rejected redemption' : 'Refund: redemption expired before approval';
 
         $stmt = $conn->prepare("INSERT INTO {$schema}.member_point_ledger
                     (ledger_id, user_id, company_id, type, points, reference_type, reference_id, notes, created_by, created_at)
@@ -298,11 +301,6 @@ function updateRedemption($conn, $schema, $input, $actor_username, $company_id) 
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
 
@@ -313,8 +311,7 @@ try {
     $method         = $_SERVER['REQUEST_METHOD'];
 
     if ($method === 'PUT') {
-        $roleName = accountRoleName($conn, $decoded->role ?? null);
-        if (!accountIsManagerRole($roleName)) {
+        if (!accessIsManager($decoded)) {
             jsonResponse(403, 'Only Owner/Mitra/Franchise can update redemption status');
         }
     }
@@ -343,14 +340,16 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/reward/redeem.php',
         'method'          => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
     ]);
     jsonResponse(500, 'Internal Server Error');
 }

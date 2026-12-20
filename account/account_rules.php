@@ -5,21 +5,23 @@
 // The first half is pure (no DB) so it can be unit-tested; see
 // account/tests/account_rules_test.php.
 
-// RAKI's app_id in movira_core.app (same literal as account/login.php).
+require_once __DIR__ . '/../core/Auth.php';
+
+// RAKI's app_id in movira_core.app. The only definition: login, otp, forgot_password and refresh all use this one (A1-035).
 const ACCOUNT_RAKI_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
 
-// app_user.account_status values written by this API. Accounts created before
-// self-registration have NULL (or whatever the column default is) and count as
-// active, so only these two states ever block a login.
+// app_user.account_status values written by this API. The column is an ENUM (pending, waiting_payment, verified, suspended,
+// disabled, rejected). Only 'verified' (and an empty value from a pre-registration row) may sign in; every other value, known or
+// not, is refused (allowlist, A1-015). It used to be a blocklist, so 'waiting_payment' and any future status slipped through.
 const ACCOUNT_STATUS_PENDING  = 'pending';
 const ACCOUNT_STATUS_ACTIVE   = 'verified';
 const ACCOUNT_STATUS_REJECTED = 'rejected';
 
-// Roles an Owner may grant when approving a sign-up (matched on app_role.role_name).
-const ACCOUNT_GRANTABLE_ROLE_PATTERN = '/\b(mitra|franchise|abang|outlet)\b/i';
-
+// Roles an Owner may grant when approving a sign-up, by app_role_id (never by name: renaming or adding a role must not change
+// who may be granted what). Owner is deliberately absent. ACCESS_ROLE_* live in core/Access.php.
+const ACCOUNT_GRANTABLE_ROLE_IDS = ['app_role6902bc0633f27', 'app_role6902bc0cbb991', 'app_role6a2d1c8e22260']; // Mitra/Franchise, Abang, Outlet
 // Roles that may look at other cashiers' sales (Owner, Mitra/Franchise).
-const ACCOUNT_MANAGER_ROLE_PATTERN = '/\b(owner|mitra|franchise)\b/i';
+const ACCOUNT_MANAGER_ROLE_IDS   = ['app_role6902bbb67a429', 'app_role6902bc0633f27'];
 
 // Driver (Abang) sign-ups carry a company_id from the company code and wait for that outlet's owner.
 // Mitra/Franchise sign-ups have no company yet and wait for the Movira team.
@@ -35,7 +37,11 @@ const ACCOUNT_BUSINESS_NAME_MAX = 100;
 // Message shown on the login page as-is, or null when the account may log in.
 // $driverSignup: the account has a company_id from a company code (Abang sign-up).
 function accountStatusBlockMessage($status, bool $driverSignup = false): ?string {
-    switch (strtolower(trim((string)$status))) {
+    $status = strtolower(trim((string)$status));
+    switch ($status) {
+        case '':
+        case ACCOUNT_STATUS_ACTIVE:
+            return null;
         case ACCOUNT_STATUS_PENDING:
             return $driverSignup
                 ? 'Akun kamu masih menunggu persetujuan owner outlet.'
@@ -48,7 +54,8 @@ function accountStatusBlockMessage($status, bool $driverSignup = false): ?string
         case 'nonaktif':
             return 'Akun kamu nonaktif. Hubungi admin RAKI.';
         default:
-            return null;
+            // waiting_payment and anything unknown: not verified, so not allowed.
+            return 'Akun kamu belum aktif. Hubungi admin RAKI.';
     }
 }
 
@@ -114,8 +121,8 @@ function accountValidateRegistration($input): array {
     if (strlen($username) > 50) {
         return ['error' => 'Username maksimal 50 karakter.'];
     }
-    if (strlen($password) < 8) {
-        return ['error' => 'Password minimal 8 karakter.'];
+    if (($pwError = authPasswordPolicyError($password)) !== null) {
+        return ['error' => $pwError];
     }
     if (accountIsBlockedPassword($password)) {
         return ['error' => 'Password ini tidak boleh dipakai. Buat password lain.'];
@@ -268,17 +275,12 @@ function accountValidateProfileUpdate($input, array $current): array {
     ];
 }
 
-function accountIsGrantableRole(?string $roleName): bool {
-    return $roleName !== null && preg_match(ACCOUNT_GRANTABLE_ROLE_PATTERN, $roleName) === 1;
+function accountIsGrantableRole(?string $appRoleId): bool {
+    return $appRoleId !== null && in_array($appRoleId, ACCOUNT_GRANTABLE_ROLE_IDS, true);
 }
 
-function accountIsManagerRole(?string $roleName): bool {
-    return $roleName !== null && preg_match(ACCOUNT_MANAGER_ROLE_PATTERN, $roleName) === 1;
-}
-
-// Mitra/Franchise only (not Owner): the business owner of one outlet.
-function accountIsMitraRole(?string $roleName): bool {
-    return $roleName !== null && preg_match('/\b(mitra|franchise)\b/i', $roleName) === 1;
+function accountIsManagerRole(?string $appRoleId): bool {
+    return $appRoleId !== null && in_array($appRoleId, ACCOUNT_MANAGER_ROLE_IDS, true);
 }
 
 // --- DB helpers ---
@@ -326,12 +328,13 @@ function accountIssueCompanyCodeIfMissing(mysqli $conn, string $companyId): void
 
 // --- Forgot password (account/forgot_password.php) ---
 
-// Team decisions (docs/backend-endpoints-revamp.md §1): OTP valid 5 minutes, 3 wrong attempts burn the code,
+// Team decisions (docs/backend-endpoints-revamp.md §1): OTP valid 5 minutes, 3 wrong attempts burn the code
+// (login OTP allows 5, see account/otp.php; the reset code is the stricter one because it leads to a password change),
 // 8+ characters, and the old shared default password is never accepted as a new one.
 const ACCOUNT_RESET_OTP_TTL_SECONDS = 300;
 const ACCOUNT_RESET_RESEND_SECONDS  = 180;
 const ACCOUNT_RESET_OTP_MAX_ATTEMPTS = 3;
-const ACCOUNT_RESET_MIN_PASSWORD_LENGTH = 8;
+const ACCOUNT_RESET_MIN_PASSWORD_LENGTH = 8; // same as AUTH_PASSWORD_MIN_BYTES (core/Auth.php)
 const ACCOUNT_SHARED_DEFAULT_PASSWORD = 'raki12345';
 
 function accountIsBlockedPassword($password): bool {

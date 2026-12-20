@@ -6,8 +6,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 try {
     $decoded = requireAuth();
     $conn = DB::conn();
@@ -23,6 +21,18 @@ try {
     if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(400, 'date harus berformat YYYY-MM-DD');
     $pointId = trim((string)($input['point_id'] ?? ''));
     if ($pointId === '') jsonResponse(400, 'point_id wajib diisi');
+    // A cash point is "outlet" or an abang of this outlet (the ids setoran/day.php lists). Anything else would leave junk rows (A2-051).
+    if ($pointId !== 'outlet') {
+        $core = MOVIRA_CORE_SCHEMA;
+        $app = ACCOUNT_RAKI_APP_ID;
+        $abangRole = ACCESS_ROLE_ABANG;
+        $stmt = $conn->prepare("SELECT 1 FROM {$core}.app_user WHERE company_id = ? AND app_id = ? AND app_role_id = ? AND username = ? LIMIT 1");
+        $stmt->bind_param('ssss', $companyId, $app, $abangRole, $pointId);
+        $stmt->execute();
+        $isAbang = (bool)$stmt->get_result()->fetch_row();
+        $stmt->close();
+        if (!$isAbang) jsonResponse(400, 'point_id tidak dikenal untuk outlet ini');
+    }
     $reason = trim((string)($input['reason'] ?? ''));
     if (mb_strlen($reason) > 500) jsonResponse(400, 'Alasan maksimal 500 karakter');
     $reason = $reason === '' ? null : $reason;
@@ -35,7 +45,9 @@ try {
     $stmt->close();
     jsonResponse(200, 'Alasan disimpan');
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/setoran/cash.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

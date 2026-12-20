@@ -12,11 +12,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once 'lib.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function setoranDateParam($raw): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$raw);
     if (!$d || $d->format('Y-m-d') !== $raw) {
@@ -123,8 +118,9 @@ function setoranDayPayload(mysqli $conn, string $schema, string $companyId, stri
     $rowsOf = fn(string $kind) => isset($latest[$kind]) ? ($rowsByKind[$kind][$latest[$kind]] ?? []) : [];
 
     $flags = [];
-    $stmt = $conn->prepare("SELECT transaction_id, status FROM {$schema}.setoran_qris_flag WHERE company_id = ?");
-    $stmt->bind_param('s', $companyId);
+    $stmt = $conn->prepare("SELECT f.transaction_id, f.status FROM {$schema}.setoran_qris_flag f JOIN {$schema}.transaction t ON t.transaction_id = f.transaction_id
+        WHERE f.company_id = ? AND t.company_id = ? AND t.transaction_date = ?");
+    $stmt->bind_param('sss', $companyId, $companyId, $date);
     $stmt->execute();
     foreach ($stmt->get_result() as $r) $flags[$r['transaction_id']] = $r['status'];
     $stmt->close();
@@ -211,7 +207,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/setoran/day.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

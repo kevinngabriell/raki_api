@@ -12,11 +12,6 @@ require_once __DIR__ . '/../transaction/create-transaction.php';
 require_once '../promo/engine.php';
 require_once '../voucher/engine.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 
 // Vouchers that can be used in this company today or later. Codes already used are left out.
@@ -34,22 +29,38 @@ function posSnapshotVouchers(mysqli $conn, string $schema, string $companyId): a
     $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
 
+    // One query per table for ALL vouchers (it was 4-5 queries per voucher, A2-032).
+    $ids = array_column($rows, 'voucher_id');
+    $codesBy = []; $scopeBy = []; $companiesBy = []; $usedBy = [];
+    if ($ids) {
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $types = str_repeat('s', count($ids));
+        $run = function (string $sql) use ($conn, $ids, $types) {
+            $st = $conn->prepare($sql);
+            $st->bind_param($types, ...$ids);
+            $st->execute();
+            $res = $st->get_result()->fetch_all(MYSQLI_ASSOC);
+            $st->close();
+            return $res;
+        };
+        foreach ($run("SELECT voucher_id, code FROM {$schema}.voucher_code WHERE used_at IS NULL AND voucher_id IN ($in) ORDER BY code") as $r) {
+            $codesBy[$r['voucher_id']][] = $r['code'];
+        }
+        foreach ($run("SELECT voucher_id, scope_type, scope_id FROM {$schema}.voucher_scope WHERE voucher_id IN ($in) ORDER BY scope_id") as $r) {
+            $scopeBy[$r['voucher_id']][$r['scope_type']][] = $r['scope_id'];
+        }
+        foreach ($run("SELECT voucher_id, company_id FROM {$schema}.voucher_company WHERE voucher_id IN ($in)") as $r) {
+            $companiesBy[$r['voucher_id']][] = $r['company_id'];
+        }
+        foreach ($run("SELECT voucher_id, COUNT(*) AS n FROM {$schema}.voucher_usage WHERE voucher_id IN ($in) GROUP BY voucher_id") as $r) {
+            $usedBy[$r['voucher_id']] = (int)$r['n'];
+        }
+    }
+
     $out = [];
     foreach ($rows as $v) {
-        $codesStmt = $conn->prepare("SELECT code FROM {$schema}.voucher_code WHERE voucher_id = ? AND used_at IS NULL ORDER BY code");
-        $codesStmt->bind_param('s', $v['voucher_id']);
-        $codesStmt->execute();
-        $uniqueCodes = array_column($codesStmt->get_result()->fetch_all(MYSQLI_NUM), 0);
-        $codesStmt->close();
-
-        $scope = ['category' => [], 'menu' => []];
-        $scopeStmt = $conn->prepare("SELECT scope_type, scope_id FROM {$schema}.voucher_scope WHERE voucher_id = ? ORDER BY scope_id");
-        $scopeStmt->bind_param('s', $v['voucher_id']);
-        $scopeStmt->execute();
-        foreach ($scopeStmt->get_result() as $r) {
-            $scope[$r['scope_type']][] = $r['scope_id'];
-        }
-        $scopeStmt->close();
+        $uniqueCodes = $codesBy[$v['voucher_id']] ?? [];
+        $scope = ['category' => $scopeBy[$v['voucher_id']]['category'] ?? [], 'menu' => $scopeBy[$v['voucher_id']]['menu'] ?? []];
 
         $isUnique = (int)($v['code_count'] ?? 0) > 0 || $uniqueCodes;
         $out[] = [
@@ -64,11 +75,11 @@ function posSnapshotVouchers(mysqli $conn, string $schema, string $companyId): a
             'min_transaction' => (int)($v['min_transaction'] ?? 0),
             'usage_type' => $v['usage_type'],
             'max_total_usage' => $v['max_total_usage'] !== null ? (int)$v['max_total_usage'] : null,
-            'used_count' => voucherUsedCount($conn, $schema, $v['voucher_id']),
+            'used_count' => $usedBy[$v['voucher_id']] ?? 0,
             'start_date' => $v['start_date'],
             'end_date' => $v['end_date'],
             'channels' => voucherChannels($v['channels'] ?? null),
-            'company_ids' => voucherLoadList($conn, $schema, 'voucher_company', 'company_id', $v['voucher_id']),
+            'company_ids' => $companiesBy[$v['voucher_id']] ?? [],
             'scope' => $scope,
         ];
     }
@@ -163,13 +174,15 @@ try {
     $data['generated_at'] = getCurrentDateTimeJakarta();
 
     jsonResponse(200, 'Menu snapshot', $data);
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn ?? null, [
         'error_level' => 'error',
         'http_status' => 500,
         'endpoint' => '/pos/menu-snapshot.php',
         'method' => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id' => $decoded->company_id ?? null,
     ]);

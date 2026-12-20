@@ -12,11 +12,6 @@ function getWeeklyReport($conn, $schema, $company_id, $start_date, $end_date) {
     jsonResponse(200, 'Weekly report fetched', $data);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
 
@@ -48,14 +43,16 @@ try {
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/dashboard/weekly_report.php',
         'method'          => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

@@ -10,12 +10,17 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 function payoutDate($v, string $field): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$v);
     if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$field harus berformat YYYY-MM-DD");
     return $v;
+}
+
+function bonusPayoutAmount($v): ?int {
+    if (is_int($v)) $n = $v;
+    elseif (is_string($v) && preg_match('/^\d{1,10}$/', trim($v))) $n = (int)trim($v);
+    else return null;
+    return ($n >= 0 && $n <= 1000000000) ? $n : null;
 }
 
 function payoutMonday($v, string $field): string {
@@ -48,12 +53,11 @@ try {
             break;
 
         case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+            $input = readJsonBody();
             $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
             $paidOn = payoutDate($input['paid_on'] ?? date('Y-m-d'), 'paid_on');
             $items = $input['items'] ?? null;
-            if (!is_array($items) || !$items) jsonResponse(400, 'items (array) is required');
+            if (!is_array($items) || !$items || count($items) > 200) jsonResponse(400, 'items (array, 1-200) is required');
 
             // Only abang of this outlet can be paid.
             $core = MOVIRA_CORE_SCHEMA;
@@ -66,10 +70,11 @@ try {
 
             $clean = [];
             foreach ($items as $i => $it) {
-                $u = (string)($it['username'] ?? '');
+                if (!is_array($it)) jsonResponse(400, "items[$i] tidak valid");
+                $u = is_string($it['username'] ?? null) ? $it['username'] : '';
                 if (!in_array($u, $abangs, true)) jsonResponse(400, "items[$i]: $u bukan abang outlet ini");
-                $amount = (int)($it['amount'] ?? -1);
-                if ($amount < 0) jsonResponse(400, "items[$i]: amount harus >= 0");
+                $amount = bonusPayoutAmount($it['amount'] ?? null);
+                if ($amount === null) jsonResponse(400, "items[$i]: amount harus bilangan bulat >= 0");
                 $clean[] = [$u, payoutMonday($it['week_start'] ?? null, "items[$i].week_start"), $amount];
             }
 
@@ -85,6 +90,9 @@ try {
                     $saved += $stmt->affected_rows;
                 }
                 $stmt->close();
+                foreach ($clean as [$u, $week, $amount]) {
+                    auditLog($conn, $decoded, 'bonus.payout', 'bonus_payout', "$companyId|$u|$week", null, ['amount' => $amount, 'paid_on' => $paidOn]);
+                }
                 $conn->commit();
             } catch (Throwable $e) {
                 $conn->rollback();
@@ -98,12 +106,19 @@ try {
             $username = trim((string)($_GET['username'] ?? ''));
             $week = payoutMonday($_GET['week_start'] ?? null, 'week_start');
             if ($username === '') jsonResponse(400, 'username wajib diisi');
+            // Keep what was undone: who paid it, how much, and who took it back (A3-023).
+            $stmt = $conn->prepare("SELECT amount, paid_on, paid_by FROM {$schema}.bonus_payout WHERE company_id = ? AND username = ? AND week_start = ?");
+            $stmt->bind_param('sss', $companyId, $username, $week);
+            $stmt->execute();
+            $before = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
             $stmt = $conn->prepare("DELETE FROM {$schema}.bonus_payout WHERE company_id = ? AND username = ? AND week_start = ?");
             $stmt->bind_param('sss', $companyId, $username, $week);
             $stmt->execute();
             $n = $stmt->affected_rows;
             $stmt->close();
             if ($n === 0) jsonResponse(404, 'Pembayaran tidak ditemukan');
+            auditLog($conn, $decoded, 'bonus.payout_undo', 'bonus_payout', "$companyId|$username|$week", $before, null);
             jsonResponse(200, 'Pembayaran dibatalkan');
             break;
 
@@ -111,7 +126,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/bonus/payout.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

@@ -21,7 +21,7 @@ function decodeRefreshableToken(string $token): object {
         Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
     }
 
-    if (isset($decoded->purpose) || !isset($decoded->exp) || (int)$decoded->exp + AUTH_REFRESH_WINDOW < time()) {
+    if (!authIsAccessToken($decoded) || !isset($decoded->exp) || (int)$decoded->exp + AUTH_REFRESH_WINDOW < time()) {
         Response::error('ERR_AUTH_003', 'Sesi sudah terlalu lama tidak aktif. Silakan login ulang.', 401);
     }
     // Tokens issued before this change have no `ses`: their own iat is the best we know.
@@ -39,7 +39,7 @@ function refreshSession(object $decoded): void {
     $username = (string)($decoded->username ?? '');
 
     // Claims come from the database, not the old token, so a role or outlet change applies on refresh.
-    $stmt = $conn->prepare("SELECT username, company_id, app_role_id, account_status
+    $stmt = $conn->prepare("SELECT user_id, username, company_id, app_role_id, account_status
                             FROM {$coreSchema}.app_user
                             WHERE username = ? AND app_id = ?
                             LIMIT 1");
@@ -48,7 +48,8 @@ function refreshSession(object $decoded): void {
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
-    if (!$row) {
+    // Same account as the token was issued to (the name may since belong to somebody else, A1-009).
+    if (!$row || (isset($decoded->uid) && (string)$decoded->uid !== (string)$row['user_id'])) {
         Response::error('ERR_AUTH_003', 'Token tidak valid atau sudah kedaluwarsa', 401);
     }
 
@@ -72,7 +73,7 @@ function refreshSession(object $decoded): void {
         'company_id' => $row['company_id'],
     ]);
 
-    [$jwt, $payload] = authIssueToken($username, $row['company_id'], $row['app_role_id'], (int)($decoded->ses ?? $decoded->iat));
+    [$jwt, $payload] = authIssueToken($username, $row['company_id'], $row['app_role_id'], (int)($decoded->ses ?? $decoded->iat), (string)$row['user_id']);
 
     Response::success([
         'token'      => $jwt,
@@ -81,42 +82,17 @@ function refreshSession(object $decoded): void {
     ], null, 200, 'Session refreshed');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    jsonResponse(405, 'Method Not Allowed');
 }
 
-try {
-    $method = $_SERVER['REQUEST_METHOD'];
+// Generous (apps refresh in the background) but bounded per IP.
+RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('refresh_ip', getUserIP()), 120, 600));
 
-    if ($method !== 'POST') {
-        jsonResponse(405, 'Method Not Allowed');
-    }
-
-    // Generous (apps refresh in the background) but bounded per IP.
-    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('refresh_ip', getUserIP()), 120, 600));
-
-    $headers = getAuthHeaders();
-    $authHeader = $headers['authorization'] ?? null;
-    if (!$authHeader || !str_starts_with($authHeader, 'Bearer ')) {
-        Response::error('ERR_AUTH_002', 'Authorization header tidak ditemukan', 401);
-    }
-
-    $decoded = decodeRefreshableToken(substr($authHeader, 7));
-    refreshSession($decoded);
-
-} catch (Exception $e) {
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/refresh.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
+$headers = getAuthHeaders();
+$authHeader = $headers['authorization'] ?? null;
+if (!$authHeader || !str_starts_with($authHeader, 'Bearer ')) {
+    Response::error('ERR_AUTH_002', 'Authorization header tidak ditemukan', 401);
 }
 
-?>
+refreshSession(decodeRefreshableToken(substr($authHeader, 7)));

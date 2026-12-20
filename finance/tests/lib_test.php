@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; } // tests run from the command line only (A3-041)
 // Run: php finance/tests/lib_test.php
 require_once __DIR__ . '/../lib.php';
 $checks = 0; $failures = 0;

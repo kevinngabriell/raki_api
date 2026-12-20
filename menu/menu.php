@@ -8,11 +8,6 @@ require_once '../log.php';
 
 header("Content-Type: application/json");
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function menuError($conn, $status, $message, $method, $username) {
     logApiError($conn, [
         'error_level'   => $status >= 500 ? 'error' : 'warning',
@@ -95,7 +90,7 @@ function createMenu($conn, $schema, $input, $username) {
         menuError($conn, 400, 'Menu already exists in database', 'POST', $username);
     }
 
-    $menuID = "menu" . uniqid();
+    $menuID = "menu" . bin2hex(random_bytes(8));
     $description = isset($input['description']) && trim((string)$input['description']) !== '' ? trim((string)$input['description']) : null;
     $flags = ['sell_outlet' => 1, 'sell_abang' => 1, 'sugar_ice' => null, 'is_archived' => 0];
     foreach (MENU_FLAG_FIELDS as $f) {
@@ -159,6 +154,7 @@ function menuVisibleFilter(bool $showAll, ?string $channel): string {
 function getAllMenu($conn, $schema, $params, $page = 1, $limit = 50, $showAll = false, $channel = null) {
     $page = max(1, (int)$page);
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $search = '%' . ($params ?? '') . '%';
     $activeFilter = menuVisibleFilter($showAll, $channel);
@@ -210,7 +206,9 @@ function getAllMenu($conn, $schema, $params, $page = 1, $limit = 50, $showAll = 
 
 function getDetailMenu($conn, $schema, $menu_id, $showAll = false, $channel = null) {
     $activeFilter = menuVisibleFilter($showAll, $channel);
-    $stmt = $conn->prepare("SELECT ME.menu_id, ME.menu_name, ME.price, ME.category_id, CM.category_name, ME.image_url, ME.thumb_url, ME.company_id, ME.is_active, ME.description, ME.sell_outlet, ME.sell_abang, ME.sugar_ice, ME.is_archived, ME.created_at, ME.created_by, ME.updated_at, ME.updated_by FROM {$schema}.menu ME LEFT JOIN {$schema}.category_menu CM ON ME.category_id = CM.category_id WHERE {$activeFilter}ME.menu_id = ?");
+    // Who created / edited a menu (and its company) is for signed-in managers only; the public detail is the same fields as the public list (A3-010).
+    $audit = $showAll ? ', ME.company_id, ME.created_at, ME.created_by, ME.updated_at, ME.updated_by' : '';
+    $stmt = $conn->prepare("SELECT ME.menu_id, ME.menu_name, ME.price, ME.category_id, CM.category_name, ME.image_url, ME.thumb_url, ME.is_active, ME.description, ME.sell_outlet, ME.sell_abang, ME.sugar_ice, ME.is_archived{$audit} FROM {$schema}.menu ME LEFT JOIN {$schema}.category_menu CM ON ME.category_id = CM.category_id WHERE {$activeFilter}ME.menu_id = ?");
     if (!$stmt) {
         jsonResponse(500, 'Database query error');
     }
@@ -393,13 +391,36 @@ function deleteMenu($conn, $schema, $menu_id, $username) {
         menuError($conn, 409, "Menu ini ada di $sales transaksi. Arsipkan saja agar riwayat tetap utuh.", 'DELETE', $username);
     }
 
+    // Anything else that points at this menu keeps it from being deleted, with a reason the owner can act on (A3-034).
+    $uses = [
+        'paket'        => "SELECT COUNT(*) FROM {$schema}.package_menu WHERE menu_id = ?",
+        'paket (pilihan)' => "SELECT COUNT(*) FROM {$schema}.package WHERE items LIKE CONCAT('%\"', ?, '\"%')",
+        'sesi kerja'   => "SELECT COUNT(*) FROM {$schema}.work_session_stock WHERE menu_id = ?",
+        'promo'        => "SELECT COUNT(*) FROM {$schema}.promo_condition WHERE condition_type IN ('menu', 'exclude_menu') AND condition_value = ?",
+        'voucher'      => "SELECT COUNT(*) FROM {$schema}.voucher_scope WHERE scope_type = 'menu' AND scope_id = ?",
+    ];
+    foreach ($uses as $label => $sql) {
+        $n = referenceCount($conn, $sql, $menu_id);
+        if ($n > 0) {
+            menuError($conn, 409, "Menu ini masih dipakai di $n $label. Lepaskan dulu atau arsipkan saja.", 'DELETE', $username);
+        }
+    }
+
     $stmt = $conn->prepare("DELETE FROM {$schema}.menu WHERE menu_id = ?");
     if (!$stmt) {
         jsonResponse(500, 'Database query error');
     }
     $stmt->bind_param('s', $menu_id);
 
-    $deleted = $stmt->execute();
+    try {
+        $deleted = $stmt->execute();
+    } catch (mysqli_sql_exception $e) {
+        $stmt->close();
+        if ((int)$e->getCode() === 1451) { // a foreign key we did not list still points here
+            menuError($conn, 409, 'Menu ini masih dipakai data lain. Arsipkan saja.', 'DELETE', $username);
+        }
+        throw $e;
+    }
     $stmt->close();
 
     if (!$deleted) {
@@ -478,15 +499,17 @@ try {
 
 } catch (ApiException $e) {
     throw $e;
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/menu/menu.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $token_username ?? null,
         'company_id'      => null,
     ]);

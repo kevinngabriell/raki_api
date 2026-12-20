@@ -10,10 +10,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     jsonResponse(405, 'Method Not Allowed');
 }
@@ -43,72 +39,48 @@ try {
     }
     $stmt->close();
 
-    // One row per use: when, outlet, who, code, sale total, discount.
+    // Counting is done by the database (GROUP BY), and only the 20 latest uses are fetched as rows: a popular voucher has tens of
+    // thousands of uses, which used to be loaded into PHP on every call (A2-035).
     if ($kind === 'voucher') {
-        $sql = "SELECT DATE(vu.used_at) AS used_date, t.company_id, t.created_by AS username, vu.code, t.total_amount, vu.discount_amount, t.transaction_date, vu.used_at AS at
-                FROM {$schema}.voucher_usage vu JOIN {$schema}.transaction t ON t.transaction_id = vu.transaction_id
-                WHERE vu.voucher_id = ?";
+        $from = "{$schema}.voucher_usage u JOIN {$schema}.transaction t ON t.transaction_id = u.transaction_id";
+        $dayExpr = 'DATE(u.used_at)'; $atExpr = 'u.used_at'; $codeExpr = 'u.code'; $discExpr = 'u.discount_amount'; $idCol = 'u.voucher_id';
     } else {
-        $sql = "SELECT t.transaction_date AS used_date, t.company_id, t.created_by AS username, NULL AS code, t.total_amount, tp.discount_amount, t.transaction_date, tp.created_at AS at
-                FROM {$schema}.transaction_promo tp JOIN {$schema}.transaction t ON t.transaction_id = tp.transaction_id
-                WHERE tp.promo_id = ?";
+        $from = "{$schema}.transaction_promo u JOIN {$schema}.transaction t ON t.transaction_id = u.transaction_id";
+        $dayExpr = 't.transaction_date'; $atExpr = 'u.created_at'; $codeExpr = 'NULL'; $discExpr = 'u.discount_amount'; $idCol = 'u.promo_id';
     }
-    $stmt = $conn->prepare($sql . " ORDER BY at DESC");
-    $stmt->bind_param('s', $id);
-    $stmt->execute();
-    $uses = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $stmt->close();
+    $fetch = function (string $sql) use ($conn, $id): array {
+        $st = $conn->prepare($sql);
+        $st->bind_param('s', $id);
+        $st->execute();
+        $rows = $st->get_result()->fetch_all(MYSQLI_ASSOC);
+        $st->close();
+        return $rows;
+    };
 
-    $names = [];
-    $abang = [];
-    if ($uses) {
-        $cids = array_values(array_unique(array_filter(array_column($uses, 'company_id'))));
-        if ($cids) {
-            [$cin, $ctypes] = accessInList($cids);
-            $stmt = $conn->prepare("SELECT company_id, company_name FROM {$core}.app_company WHERE company_id IN ($cin)");
-            $stmt->bind_param($ctypes, ...$cids);
-            $stmt->execute();
-            foreach ($stmt->get_result() as $r) $names[$r['company_id']] = $r['company_name'];
-            $stmt->close();
-        }
-        $users = array_values(array_unique(array_filter(array_column($uses, 'username'))));
-        if ($users) {
-            [$uin, $utypes] = accessInList($users);
-            $stmt = $conn->prepare("SELECT username FROM {$core}.app_user WHERE username IN ($uin) AND app_role_id = ?");
-            $role = ACCESS_ROLE_ABANG;
-            $params = array_merge($users, [$role]);
-            $stmt->bind_param($utypes . 's', ...$params);
-            $stmt->execute();
-            foreach ($stmt->get_result() as $r) $abang[$r['username']] = true;
-            $stmt->close();
-        }
-    }
-
-    $perDay = [];
-    $perOutlet = [];
+    $perDay = $fetch("SELECT $dayExpr AS d, COUNT(*) AS c FROM $from WHERE $idCol = ? GROUP BY d ORDER BY d");
+    $perOutlet = $fetch("SELECT COALESCE(c.company_name, t.company_id) AS n, COUNT(*) AS c FROM $from LEFT JOIN {$core}.app_company c ON c.company_id = t.company_id WHERE $idCol = ? GROUP BY n ORDER BY c DESC");
+    $abangRole = ACCESS_ROLE_ABANG;
+    $chan = $fetch("SELECT (au.user_id IS NOT NULL) AS is_abang, COUNT(*) AS c FROM $from LEFT JOIN {$core}.app_user au ON au.username = t.created_by AND au.app_role_id = '$abangRole' AND au.app_id = '" . ACCOUNT_RAKI_APP_ID . "' WHERE $idCol = ? GROUP BY is_abang");
     $perChannel = ['outlet' => 0, 'abang' => 0];
-    $recent = [];
-    foreach ($uses as $u) {
-        $perDay[$u['used_date']] = ($perDay[$u['used_date']] ?? 0) + 1;
-        $outlet = $names[$u['company_id']] ?? (string)$u['company_id'];
-        $perOutlet[$outlet] = ($perOutlet[$outlet] ?? 0) + 1;
-        $perChannel[isset($abang[$u['username']]) ? 'abang' : 'outlet']++;
-        if (count($recent) < 20) {
-            $recent[] = ['username' => $u['username'], 'outlet_name' => $outlet, 'transaction_date' => $u['transaction_date'], 'code' => $u['code'],
-                         'total_amount' => (int)$u['total_amount'], 'discount_amount' => (int)$u['discount_amount']];
-        }
+    foreach ($chan as $r) {
+        $perChannel[(int)$r['is_abang'] ? 'abang' : 'outlet'] += (int)$r['c'];
     }
-    ksort($perDay);
-    arsort($perOutlet);
+    $recent = array_map(fn($u) => [
+        'username' => $u['username'], 'outlet_name' => $u['outlet_name'], 'transaction_date' => $u['transaction_date'], 'code' => $u['code'],
+        'total_amount' => (int)$u['total_amount'], 'discount_amount' => (int)$u['discount_amount'],
+    ], $fetch("SELECT t.created_by AS username, COALESCE(c.company_name, t.company_id) AS outlet_name, t.transaction_date, $codeExpr AS code, t.total_amount, $discExpr AS discount_amount
+        FROM $from LEFT JOIN {$core}.app_company c ON c.company_id = t.company_id WHERE $idCol = ? ORDER BY $atExpr DESC LIMIT 20"));
 
     jsonResponse(200, 'Usage fetched', [
-        'per_day' => array_map(fn($d, $c) => ['date' => $d, 'count' => $c], array_keys($perDay), $perDay),
-        'per_outlet' => array_map(fn($n, $c) => ['company_name' => $n, 'count' => $c], array_keys($perOutlet), $perOutlet),
+        'per_day' => array_map(fn($r) => ['date' => $r['d'], 'count' => (int)$r['c']], $perDay),
+        'per_outlet' => array_map(fn($r) => ['company_name' => $r['n'], 'count' => (int)$r['c']], $perOutlet),
         'per_channel' => $perChannel,
         'recent' => $recent,
     ]);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/discount/usage.php', 'method' => 'GET',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

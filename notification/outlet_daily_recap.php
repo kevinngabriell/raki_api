@@ -30,13 +30,7 @@ $hour = (int) $now->format('G'); // 0-23
 if ($isHttp) {
     header('Content-Type: application/json');
 
-    $cronSecret = $_ENV['CRON_SECRET'] ?? '';
-    $provided   = (string)($_GET['secret'] ?? '');
-    if ($cronSecret === '' || !hash_equals($cronSecret, $provided)) {
-        http_response_code(403);
-        echo json_encode(['status_code' => 403, 'status_message' => 'Forbidden.']);
-        exit;
-    }
+    requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
         http_response_code(405);
@@ -47,7 +41,7 @@ if ($isHttp) {
         exit;
     }
 
-    $isDebug = isset($_GET['debug']) && $_GET['debug'] == '1';
+    $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
 
     if (!$isDebug && $hour !== 18) {
         http_response_code(403);
@@ -66,11 +60,11 @@ if ($isCli) {
 
 // --- Main logic ---
 $conn   = DB::conn();
-$appId  = '06660e87-37e7-491b-92c3-c772130eb57c';
+$appId  = ACCOUNT_RAKI_APP_ID;
 $schema = DB_SCHEMA;
 $today  = $now->format('Y-m-d');
 // Same non-cup menu IDs excluded from cup counts as transaction/index.php.
-$excludedMenuIds = ['menu696797b22ff84', 'menu696797bda43f6'];
+$excludedMenuIds = BUSINESS_NON_CUP_MENU_IDS;
 
 $targets = [];
 
@@ -162,7 +156,7 @@ foreach ($targets as $target) {
         JOIN {$coreSchema}.app_role r ON r.app_role_id = u.app_role_id
         WHERE t.company_id = ?
           AND r.role_name = 'Outlet'
-          AND DATE(t.transaction_date) = ?
+          AND t.transaction_date = ?
     ";
 
     $stmtTotals = $conn->prepare($sqlTotals);
@@ -211,7 +205,7 @@ foreach ($targets as $target) {
         JOIN {$coreSchema}.app_role r ON r.app_role_id = u.app_role_id
         WHERE t.company_id = ?
           AND r.role_name = 'Outlet'
-          AND DATE(t.transaction_date) = ?
+          AND t.transaction_date = ?
           AND td.menu_id NOT IN ({$excludedPlaceholders})
     ";
 
@@ -231,7 +225,7 @@ foreach ($targets as $target) {
     $lines[] = "Halo! 👋";
     $lines[] = "";
     $lines[] = "Berikut adalah rekap penjualan *Raki Coffee* hari ini oleh *Outlet*"
-        . (!empty($companyName) ? " *{$companyName}*" : "") . ":";
+        . (!empty($companyName) ? " *" . waText($companyName) . "*" : "") . ":";
     $lines[] = "";
     $lines[] = "*Total Transaksi:* {$trxCount} transaksi";
     $lines[] = "*Total Penjualan:* " . formatRupiah($totalAmount);
@@ -241,7 +235,7 @@ foreach ($targets as $target) {
     $lines[] = "Terima kasih dan semangat selalu! ☕😊";
 
     $text     = implode("\n", $lines);
-    $waResult = sendWhatsAppText($picContact, $text);
+    $waResult = sendWhatsAppText(waChatId($picContact), $text);
     $success  = $waResult['success'] ?? false;
 
     if (!$success) {
@@ -258,7 +252,7 @@ foreach ($targets as $target) {
                     $emailSubject = 'Rekap Penjualan Outlet Raki Coffee - ' . $now->format('d M Y');
                     $emailBody    = "<p>Halo!</p>"
                         . "<p>Berikut adalah rekap penjualan <strong>Raki Coffee</strong> hari ini oleh <strong>Outlet</strong>"
-                        . (!empty($companyName) ? " <strong>{$companyName}</strong>" : "") . ":</p>"
+                        . (!empty($companyName) ? " <strong>" . htmlText($companyName) . "</strong>" : "") . ":</p>"
                         . "<p><strong>Total Transaksi:</strong> {$trxCount} transaksi</p>"
                         . "<p><strong>Total Penjualan:</strong> " . formatRupiah($totalAmount) . "</p>"
                         . "<p><strong>Jumlah Cup:</strong> {$totalCups} cup</p>"

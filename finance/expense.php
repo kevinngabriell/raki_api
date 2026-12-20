@@ -12,8 +12,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once 'lib.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 function expenseDate($v, string $f = 'expense_date'): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$v);
     if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$f harus berformat YYYY-MM-DD");
@@ -85,14 +83,14 @@ try {
             if (!is_array($in)) jsonResponse(400, 'Invalid JSON body');
             $companyId = financeAssertScope($conn, $decoded, $in['company_id'] ?? null);
             [$category, $amount, $date, $note] = expenseFields($in);
-            $id = 'exp' . uniqid();
+            $id = 'exp' . bin2hex(random_bytes(8));
             $recurringId = null;
             $period = null;
 
             $conn->begin_transaction();
             try {
                 if (filter_var($in['repeat_monthly'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
-                    $recurringId = 'rec' . uniqid();
+                    $recurringId = 'rec' . bin2hex(random_bytes(8));
                     $period = financePeriod($date);
                     $day = (int)substr($date, 8, 2);
                     $stmt = $conn->prepare("INSERT INTO {$schema}.finance_recurring (recurring_id, company_id, category, amount, day_of_month, note, start_period, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
@@ -125,11 +123,20 @@ try {
                 $period = $row['period'];
                 if ($scope === 'forward' && $recurringId !== null) {
                     // A price change from this month on: close the old rule the month before, start a new one here.
+                    // The new rule inherits the old rule's end: a rule that was already stopped must not come back to life (A3-031).
+                    $stmt = $conn->prepare("SELECT end_period FROM {$schema}.finance_recurring WHERE recurring_id = ?");
+                    $stmt->bind_param('s', $recurringId);
+                    $stmt->execute();
+                    $oldEnd = $stmt->get_result()->fetch_row()[0] ?? null;
+                    $stmt->close();
+                    if ($oldEnd !== null && $oldEnd < $period) {
+                        jsonResponse(409, 'Aturan biaya berulang ini sudah dihentikan sebelum bulan ini; ubah biaya ini saja', ['reason' => 'rule_ended']);
+                    }
                     expenseStopRule($conn, $schema, $recurringId, $period);
-                    $newRule = 'rec' . uniqid();
+                    $newRule = 'rec' . bin2hex(random_bytes(8));
                     $day = (int)substr($date, 8, 2);
-                    $stmt = $conn->prepare("INSERT INTO {$schema}.finance_recurring (recurring_id, company_id, category, amount, day_of_month, note, start_period, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-                    $stmt->bind_param('sssiisss', $newRule, $row['company_id'], $category, $amount, $day, $note, $period, $by);
+                    $stmt = $conn->prepare("INSERT INTO {$schema}.finance_recurring (recurring_id, company_id, category, amount, day_of_month, note, start_period, end_period, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    $stmt->bind_param('sssiissss', $newRule, $row['company_id'], $category, $amount, $day, $note, $period, $oldEnd, $by);
                     $stmt->execute();
                     $stmt->close();
                     $recurringId = $newRule;
@@ -183,7 +190,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/finance/expense.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

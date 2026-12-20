@@ -90,6 +90,7 @@ function posHistoryBuildLines(array $rows): array {
 }
 
 // Escapes a user search term for LIKE '%…%'.
+// Standalone on purpose (the unit test loads this file alone); same rule as likePattern() in general.php (A2-048).
 function posHistoryLikePattern(string $search): string {
     return '%' . addcslashes($search, '\\%_') . '%';
 }

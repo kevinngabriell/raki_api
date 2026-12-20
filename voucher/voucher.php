@@ -146,13 +146,14 @@ function voucherReplaceChildren(mysqli $conn, string $schema, string $voucherId,
 }
 
 function voucherInsertBatch(mysqli $conn, string $schema, string $voucherId, string $prefix, int $count): void {
-    $stmt = $conn->prepare("INSERT IGNORE INTO {$schema}.voucher_code (code, voucher_id) VALUES (?, ?)");
+    // Skips a code that is also a multi-use voucher's code (A2-040); INSERT IGNORE already skips one that exists in a batch.
+    $stmt = $conn->prepare("INSERT IGNORE INTO {$schema}.voucher_code (code, voucher_id) SELECT ?, ? FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM {$schema}.voucher WHERE voucher_code = ?)");
     $made = 0;
     $guard = 0;
     while ($made < $count) {
         if (++$guard > $count * 20) throw new Exception('Could not generate enough unique codes');
         $code = voucherRandomCode($prefix);
-        $stmt->bind_param('ss', $code, $voucherId);
+        $stmt->bind_param('sss', $code, $voucherId, $code);
         $stmt->execute();
         if ($stmt->affected_rows === 1) $made++;
     }
@@ -188,22 +189,26 @@ function createVoucher($conn, $schema, $input, object $decoded){
 
     $voucher_name = trim($input['voucher_name']);
     $discount_type = $input['discount_type'];
+    foreach (['voucher_name', 'discount_type', 'usage_type'] as $f) {
+        if (!is_string($input[$f])) jsonResponse(400, "$f must be a string");
+    }
+    foreach (['discount_value', 'min_transaction', 'max_discount', 'max_total_usage'] as $f) {
+        if (isset($input[$f]) && !is_numeric($input[$f])) jsonResponse(400, "$f must be a number");
+    }
     $discount_value = (int)$input['discount_value'];
     $min_transaction = isset($input['min_transaction']) ? (int)$input['min_transaction'] : 0;
     $max_discount = isset($input['max_discount']) ? (int)$input['max_discount'] : null;
     $usage_type = $input['usage_type'];
     $max_total_usage = isset($input['max_total_usage']) ? (int)$input['max_total_usage'] : null;
-    $start_date = $input['start_date'];
-    $end_date = $input['end_date'];
+    $start_date = voucherNormalizeDate($input['start_date']);
+    $end_date = voucherNormalizeDate($input['end_date']);
     $is_active = (int)$input['is_active'];
 
     if (!in_array($is_active, [0,1])) jsonResponse(400, 'is_active must be 0 or 1');
     if (!in_array($discount_type, ['nominal','percentage'])) jsonResponse(400, 'Invalid discount_type');
     if (!in_array($usage_type, ['one_time','multi_use'])) jsonResponse(400, 'Invalid usage_type');
-    if ($discount_value <= 0) jsonResponse(400, 'discount_value must be greater than 0');
-    if ($discount_type === 'percentage' && $discount_value > 100) jsonResponse(400, 'percentage discount cannot be more than 100');
-    if (!strtotime($start_date) || !strtotime($end_date)) jsonResponse(400, 'Invalid date format');
-    if ($start_date > $end_date) jsonResponse(400, 'start_date cannot be greater than end_date');
+    $termsError = voucherCheckTerms(compact('discount_type', 'discount_value', 'min_transaction', 'max_discount', 'max_total_usage', 'start_date', 'end_date'));
+    if ($termsError !== null) jsonResponse(400, $termsError);
 
     $companyIds = voucherParseCompanyIds($conn, $decoded, $input['company_ids'] ?? null);
     $channels = voucherParseChannels($input['channels'] ?? null);
@@ -211,15 +216,11 @@ function createVoucher($conn, $schema, $input, object $decoded){
     $menuIds = $input['menu_ids'] ?? [];
     if (!is_array($categoryIds) || !is_array($menuIds)) jsonResponse(400, 'category_ids and menu_ids must be arrays');
 
-    $stmt = $conn->prepare("SELECT 1 FROM {$schema}.voucher WHERE voucher_code = ? LIMIT 1");
-    $stmt->bind_param('s', $voucher_code);
-    $stmt->execute();
-    if ($stmt->get_result()->num_rows > 0) {
+    if (voucherCodeTaken($conn, $schema, $voucher_code)) {
         jsonResponse(409, 'Kode voucher sudah dipakai');
     }
-    $stmt->close();
 
-    $voucher_id = "voucher" . uniqid();
+    $voucher_id = "voucher" . bin2hex(random_bytes(8));
     $now = getCurrentDateTimeJakarta();
 
     $conn->begin_transaction();
@@ -235,6 +236,10 @@ function createVoucher($conn, $schema, $input, object $decoded){
         $conn->commit();
     } catch (Throwable $e) {
         $conn->rollback();
+        // Two admins creating the same code at once: the check above passed for both, the UNIQUE index (migration 017) stops the second (A2-040).
+        if ($e instanceof mysqli_sql_exception && (int)$e->getCode() === 1062) {
+            jsonResponse(409, 'Kode voucher sudah dipakai');
+        }
         throw $e;
     }
 
@@ -245,6 +250,7 @@ function createVoucher($conn, $schema, $input, object $decoded){
 function getAllVoucher($conn, $params, $schema, object $decoded, $page = 1, $limit = 10){
     $page = max(1, $page);
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
 
     $companies = voucherVisibleCompanies($conn, $decoded);
@@ -253,7 +259,7 @@ function getAllVoucher($conn, $params, $schema, object $decoded, $page = 1, $lim
     $bind = $companies;
 
     if (!empty($params['search'])) {
-        $kw = '%' . $params['search'] . '%';
+        $kw = likePattern((string)$params['search']);
         $where .= " AND (voucher_code LIKE ? OR voucher_name LIKE ?)";
         $types .= 'ss';
         $bind[] = $kw;
@@ -281,12 +287,7 @@ function getAllVoucher($conn, $params, $schema, object $decoded, $page = 1, $lim
 
     jsonResponse(200, 'Voucher list retrieved successfully', [
         'data' => voucherHydrate($conn, $schema, $rows),
-        'pagination' => [
-            'current_page' => $page,
-            'limit' => $limit,
-            'total_data' => $total_data,
-            'total_page' => (int)ceil($total_data / $limit)
-        ]
+        'pagination' => paginationMeta((int)$total_data, (int)$page, (int)$limit)
     ]);
 }
 
@@ -323,18 +324,20 @@ function updateVoucher($conn, $schema, $input, object $decoded){
         if ($newCode !== $existing['voucher_code'] && voucherUsedCount($conn, $schema, $voucher_id) > 0) {
             jsonResponse(409, 'Kode voucher yang sudah dipakai tidak bisa diubah');
         }
+        if ($newCode !== $existing['voucher_code'] && voucherCodeTaken($conn, $schema, $newCode, $voucher_id)) {
+            jsonResponse(409, 'Kode voucher sudah dipakai');
+        }
         $add('voucher_code', 's', $newCode);
     }
+    foreach (['voucher_name', 'discount_type', 'usage_type'] as $f) {
+        if (isset($input[$f]) && !is_string($input[$f])) jsonResponse(400, "$f must be a string");
+    }
+    foreach (['discount_value', 'min_transaction', 'max_discount', 'max_total_usage'] as $f) {
+        if (isset($input[$f]) && !is_numeric($input[$f])) jsonResponse(400, "$f must be a number");
+    }
     if (isset($input['voucher_name'])) $add('voucher_name', 's', trim($input['voucher_name']));
-    if (isset($input['discount_type'])) {
-        if (!in_array($input['discount_type'], ['nominal','percentage'])) jsonResponse(400, 'Invalid discount_type');
-        $add('discount_type', 's', $input['discount_type']);
-    }
-    if (isset($input['discount_value'])) {
-        $dv = (int)$input['discount_value'];
-        if ($dv <= 0) jsonResponse(400, 'discount_value must be greater than 0');
-        $add('discount_value', 'i', $dv);
-    }
+    if (isset($input['discount_type'])) $add('discount_type', 's', $input['discount_type']);
+    if (isset($input['discount_value'])) $add('discount_value', 'i', (int)$input['discount_value']);
     if (isset($input['min_transaction'])) $add('min_transaction', 'i', (int)$input['min_transaction']);
     if (array_key_exists('max_discount', $input)) $add('max_discount', 'i', $input['max_discount'] !== null ? (int)$input['max_discount'] : null);
     if (isset($input['usage_type']) && !$batch) {
@@ -343,13 +346,28 @@ function updateVoucher($conn, $schema, $input, object $decoded){
     }
     if (array_key_exists('max_total_usage', $input) && !$batch) $add('max_total_usage', 'i', $input['max_total_usage'] !== null ? (int)$input['max_total_usage'] : null);
     if (isset($input['start_date'])) {
-        if (!strtotime($input['start_date'])) jsonResponse(400, 'Invalid start_date');
-        $add('start_date', 's', $input['start_date']);
+        $d = voucherNormalizeDate($input['start_date']);
+        if ($d === null) jsonResponse(400, 'Invalid start_date (use YYYY-MM-DD)');
+        $add('start_date', 's', $d);
     }
     if (isset($input['end_date'])) {
-        if (!strtotime($input['end_date'])) jsonResponse(400, 'Invalid end_date');
-        $add('end_date', 's', $input['end_date']);
+        $d = voucherNormalizeDate($input['end_date']);
+        if ($d === null) jsonResponse(400, 'Invalid end_date (use YYYY-MM-DD)');
+        $add('end_date', 's', $d);
     }
+    // The same rules as create, on the result of this edit (what is sent over what is stored): changing only discount_type to
+    // percentage must still respect the old discount_value (A2-019).
+    $merged = [
+        'discount_type'   => $input['discount_type'] ?? $existing['discount_type'],
+        'discount_value'  => (int)($input['discount_value'] ?? $existing['discount_value']),
+        'min_transaction' => (int)($input['min_transaction'] ?? $existing['min_transaction']),
+        'max_discount'    => array_key_exists('max_discount', $input) ? ($input['max_discount'] !== null ? (int)$input['max_discount'] : null) : ($existing['max_discount'] !== null ? (int)$existing['max_discount'] : null),
+        'max_total_usage' => (array_key_exists('max_total_usage', $input) && !$batch) ? ($input['max_total_usage'] !== null ? (int)$input['max_total_usage'] : null) : ($existing['max_total_usage'] !== null ? (int)$existing['max_total_usage'] : null),
+        'start_date'      => isset($input['start_date']) ? voucherNormalizeDate($input['start_date']) : substr((string)$existing['start_date'], 0, 10),
+        'end_date'        => isset($input['end_date']) ? voucherNormalizeDate($input['end_date']) : substr((string)$existing['end_date'], 0, 10),
+    ];
+    $termsError = voucherCheckTerms($merged);
+    if ($termsError !== null) jsonResponse(400, $termsError);
     if (isset($input['is_active'])) {
         $a = (int)$input['is_active'];
         if (!in_array($a, [0,1])) jsonResponse(400, 'is_active must be 0 or 1');
@@ -421,11 +439,6 @@ function deleteVoucher($conn, $schema, $voucher_id, object $decoded){
     jsonResponse(200, 'Voucher deleted successfully');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 $conn    = DB::conn();
 $schema  = DB_SCHEMA;
@@ -457,12 +470,14 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/voucher/voucher.php',
         'method'          => $method,
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

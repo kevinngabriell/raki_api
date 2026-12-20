@@ -47,7 +47,7 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
     }
     $check_stmt->close();
 
-    $supplier_id = "supplier" . uniqid();
+    $supplier_id = "supplier" . bin2hex(random_bytes(8));
     $now = getCurrentDateTimeJakarta();
 
     $insert_stmt = $conn->prepare("INSERT INTO {$schema}.supplier (supplier_id, supplier_name, contact_person, phone, email, address, company_id, is_active, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -73,6 +73,7 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
 
 function getAllSupplier($conn, $schema, $params, $company_id, $page = 1, $limit = 10){
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $search = '%' . ($params ?? '') . '%';
 
@@ -84,7 +85,7 @@ function getAllSupplier($conn, $schema, $params, $company_id, $page = 1, $limit 
     $total = $totalRow['total'];
     $count_stmt->close();
 
-    $query_stmt = $conn->prepare("SELECT supplier_id, supplier_name, contact_person, phone, is_active FROM {$schema}.supplier WHERE company_id = ? AND (supplier_name LIKE ?) LIMIT ? OFFSET ?");
+    $query_stmt = $conn->prepare("SELECT supplier_id, supplier_name, contact_person, phone, is_active FROM {$schema}.supplier WHERE company_id = ? AND (supplier_name LIKE ?) ORDER BY supplier_name, supplier_id LIMIT ? OFFSET ?");
     $query_stmt->bind_param('ssii', $company_id, $search, $limit, $offset);
     $query_stmt->execute();
     $result = $query_stmt->get_result();
@@ -270,11 +271,6 @@ function deleteSupplier($conn, $schema, $supplier_id, $company_id){
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -285,9 +281,13 @@ $token_company = $decoded->company_id;
 $method = $_SERVER['REQUEST_METHOD'];
 
 try {
+    // Reading suppliers is open to staff of the outlet; changing them is for Owner / Mitra (A3-028).
+    if ($method !== 'GET' && $method !== 'OPTIONS') {
+        requireManager($decoded);
+    }
     switch($method){
         case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
+            $input = readJsonBody();
             createSupplier($conn, $schema, $input, $token_username, $token_company);
             break;
         case 'GET':
@@ -302,7 +302,7 @@ try {
             }
             break;
         case 'PUT':
-            $input = json_decode(file_get_contents('php://input'), true);
+            $input = readJsonBody();
             updateSupplier($conn, $schema, $input, $token_company);
             break;
         case 'DELETE':
@@ -323,13 +323,15 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/supply/supplier.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

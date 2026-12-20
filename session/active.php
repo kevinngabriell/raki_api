@@ -6,11 +6,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function checkActiveSession($conn, $schema, $company_id, $username) {
     if (!$company_id) {
         logApiError($conn, [
@@ -57,15 +52,6 @@ function checkActiveSession($conn, $schema, $company_id, $username) {
 
     if (!$r || $r->num_rows !== 1) {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 200,
-            'endpoint'      => '/session/active.php',
-            'method'        => '',
-            'error_message' => 'No active session',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(200, 'No active session', null);
     }
 
@@ -74,14 +60,8 @@ function checkActiveSession($conn, $schema, $company_id, $username) {
     $stmt->close();
 
     // --- Payment summary for this session ---
-    $stmtPay = $conn->prepare("SELECT SUM(CASE WHEN tp.payment_method IN ('cash', 'edc_flazz') THEN t.total_amount ELSE 0 END) AS cash_amount, SUM(CASE WHEN tp.payment_method = 'qris' THEN t.total_amount ELSE 0 END) AS qris_amount, SUM(CASE WHEN tp.payment_method = 'transfer' THEN t.total_amount ELSE 0 END) AS transfer_amount, SUM(CASE WHEN tp.payment_method = 'qris_midtrans' THEN t.total_amount ELSE 0 END) AS qris_midtrans_amount, COUNT(t.transaction_id) AS total_transactions, SUM(t.total_amount) AS grand_total_amount FROM {$schema}.transaction_payment tp LEFT JOIN {$schema}.`transaction` t ON tp.transaction_id = t.transaction_id WHERE t.session_id = ?");
-    if ($stmtPay) {
-        $stmtPay->bind_param('s', $sid);
-        $stmtPay->execute();
-        $rp = $stmtPay->get_result();
-        $stmtPay->close();
-    }
-
+    // Per method from the payment rows (tp.amount), the headline numbers from the sales themselves. The old query added the whole sale total
+    // once per payment row, so a split payment of 5.000 cash + 5.000 QRIS counted 10.000 twice (A2-022).
     $paymentSummary = [
         'cash_amount'          => 0,
         'qris_amount'          => 0,
@@ -90,12 +70,18 @@ function checkActiveSession($conn, $schema, $company_id, $username) {
         'total_transactions'   => 0,
         'grand_total_amount'   => 0,
     ];
-
-    if (isset($rp) && $rp && $rp->num_rows === 1) {
-        $paymentSummary = $rp->fetch_assoc();
-        foreach ($paymentSummary as $k => $v) {
-            $paymentSummary[$k] = (int)($v ?? 0);
-        }
+    $stmtPay = $conn->prepare("SELECT SUM(CASE WHEN tp.payment_method IN ('cash', 'edc_flazz') THEN tp.amount ELSE 0 END) AS cash_amount, SUM(CASE WHEN tp.payment_method = 'qris' THEN tp.amount ELSE 0 END) AS qris_amount, SUM(CASE WHEN tp.payment_method = 'transfer' THEN tp.amount ELSE 0 END) AS transfer_amount, SUM(CASE WHEN tp.payment_method = 'qris_midtrans' THEN tp.amount ELSE 0 END) AS qris_midtrans_amount FROM {$schema}.transaction_payment tp JOIN {$schema}.`transaction` t ON tp.transaction_id = t.transaction_id WHERE t.session_id = ?");
+    $stmtPay->bind_param('s', $sid);
+    $stmtPay->execute();
+    $byMethod = $stmtPay->get_result()->fetch_assoc() ?: [];
+    $stmtPay->close();
+    $stmtTot = $conn->prepare("SELECT COUNT(*) AS total_transactions, COALESCE(SUM(total_amount), 0) AS grand_total_amount FROM {$schema}.`transaction` WHERE session_id = ?");
+    $stmtTot->bind_param('s', $sid);
+    $stmtTot->execute();
+    $totals = $stmtTot->get_result()->fetch_assoc() ?: [];
+    $stmtTot->close();
+    foreach (array_merge($byMethod, $totals) as $k => $v) {
+        $paymentSummary[$k] = (int)($v ?? 0);
     }
 
     $session['payment_summary'] = $paymentSummary;

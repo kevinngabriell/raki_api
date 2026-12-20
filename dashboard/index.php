@@ -77,7 +77,7 @@ function getCompanyOutletSnapshot($conn, $schema, $company_id){
     $cups = (int)($stmtCups->get_result()->fetch_assoc()['cups'] ?? 0);
     $stmtCups->close();
 
-    $stmtDrivers = $conn->prepare("SELECT COUNT(*) AS c FROM {$coreSchema}.app_user WHERE company_id = ? AND app_role_id = 'app_role6902bc0cbb991' AND account_status = 'verified'");
+    $stmtDrivers = $conn->prepare("SELECT COUNT(*) AS c FROM {$coreSchema}.app_user WHERE company_id = ? AND app_role_id = '" . ACCESS_ROLE_ABANG . "' AND account_status = 'verified'");
     $stmtDrivers->bind_param('s', $company_id);
     $stmtDrivers->execute();
     $driver_count = (int)($stmtDrivers->get_result()->fetch_assoc()['c'] ?? 0);
@@ -233,7 +233,8 @@ function getDashboard($conn, $schema, $company_id, $username){
     $stmtCompare->close();
     $stmtCupsToday->close();
 
-    $stmtActiveDrivers = $conn->prepare("SELECT COUNT(DISTINCT user_id) AS c FROM {$coreSchema}.app_user WHERE company_id = ? AND account_status = 'verified';");
+    // Same definition as the per-outlet summary above: abang with an OPEN shift, not every verified account (A3-013).
+    $stmtActiveDrivers = $conn->prepare("SELECT COUNT(DISTINCT user_id) AS c FROM {$schema}.work_session WHERE company_id = ? AND status = 'active'");
     $stmtActiveDrivers->bind_param('s', $company_id);
     $stmtActiveDrivers->execute();
     $active_drivers_today = (int)($stmtActiveDrivers->get_result()->fetch_assoc()['c'] ?? 0);
@@ -316,13 +317,9 @@ function getDashboard($conn, $schema, $company_id, $username){
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
+    requireManager($decoded); // the dashboard is for Owner / Mitra; a till (Outlet, Abang) has no business reading outlet-wide figures (A3-012)
 
     $conn = DB::conn();
     $schema = DB_SCHEMA;
@@ -361,15 +358,17 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/dashboard/index.php',
         'method'        => '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

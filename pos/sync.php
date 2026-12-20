@@ -30,11 +30,6 @@ function posSyncQuarantine($conn, string $schema, ?string $clientId, ?string $co
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 
 try {
@@ -108,6 +103,8 @@ try {
                 $results[] = $row + ['status' => 'error', 'reason' => 'Gagal menyimpan transaksi'];
             }
         } catch (Throwable $e) {
+            // Whatever half-finished state this sale left on the shared connection must not leak into the next sale of the batch (A2-017).
+            try { $conn->rollback(); } catch (Throwable $ignored) {}
             logApiError($conn, [
                 'error_level'   => 'error',
                 'http_status'   => 500,
@@ -116,6 +113,7 @@ try {
                 'error_message' => $e->getMessage(),
                 'user_identifier' => $token_username,
                 'company_id'      => $token_company,
+                'exception'       => $e,
             ]);
             $results[] = $row + ['status' => 'error', 'reason' => 'Gagal menyimpan transaksi'];
         }
@@ -133,13 +131,15 @@ try {
             'error' => $counts['error'] ?? 0,
         ],
     ]);
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn ?? null, [
         'error_level' => 'error',
         'http_status' => 500,
         'endpoint' => '/pos/sync.php',
         'method' => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id' => $decoded->company_id ?? null,
     ]);

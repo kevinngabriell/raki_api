@@ -8,8 +8,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 try {
     $decoded = requireAuth();
     $conn = DB::conn();
@@ -19,10 +17,10 @@ try {
 
     $core = MOVIRA_CORE_SCHEMA;
     $app = ACCOUNT_RAKI_APP_ID;
-    $outletRole = 'app_role6a2d1c8e22260';
+    $outletRole = ACCESS_ROLE_OUTLET;
     $abangRole = ACCESS_ROLE_ABANG;
     $stmt = $conn->prepare("SELECT username, first_name, app_role_id, account_status FROM {$core}.app_user
-        WHERE company_id = ? AND app_id = ? AND app_role_id IN (?, ?) ORDER BY first_name, username");
+        WHERE company_id = ? AND app_id = ? AND app_role_id IN (?, ?) ORDER BY first_name, username LIMIT 500"); // an outlet has a handful of staff; the cap only guards against runaway data
     $stmt->bind_param('ssss', $companyId, $app, $outletRole, $abangRole);
     $stmt->execute();
     $out = [];
@@ -33,7 +31,9 @@ try {
     $stmt->close();
     jsonResponse(200, 'Cashiers fetched', $out);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/account/cashiers.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

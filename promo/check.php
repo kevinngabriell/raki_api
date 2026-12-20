@@ -52,16 +52,18 @@ try {
     $roleName = promoResolveRoleName($conn, $decoded->role ?? null);
     $channel = in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null;
     $result = promoEvaluateRequest($conn, $schema, $companyId, $roleName, $input['transaction_date'] ?? null, $parsed['lines'],
-        ['channel' => $channel, 'allow_past' => promoIsManagerRole($roleName)]);
+        ['channel' => $channel, 'allow_past' => promoIsManagerRole($decoded->role ?? null)]);
 
     jsonResponse(200, 'Promo check', $result);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/promo/check.php',
         'method'          => 'POST',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

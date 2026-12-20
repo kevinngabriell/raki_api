@@ -145,6 +145,9 @@ function setoranColumnIndex(string $ref): int {
     return $n - 1;
 }
 
+const SETORAN_MAX_XML_BYTES = 10 * 1024 * 1024; // unpacked size of one sheet / shared-strings part
+const SETORAN_MAX_ROWS = 5000;
+
 /** Reads the first sheet of an .xlsx (a zip of XML files; no library needed). */
 function setoranParseXlsx(string $path): array {
     if (!class_exists('ZipArchive')) {
@@ -154,12 +157,25 @@ function setoranParseXlsx(string $path): array {
     if ($zip->open($path) !== true) {
         return ['error' => 'File Excel tidak bisa dibaca'];
     }
+    // The upload is limited to 2 MB, but a zip can unpack to gigabytes (a "zip bomb"). Look at the declared unpacked size of the two parts
+    // we read BEFORE unpacking them, and refuse anything bigger than a real settlement sheet (A2-034).
+    foreach (['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml'] as $part) {
+        $st = $zip->statName($part);
+        if ($st !== false && $st['size'] > SETORAN_MAX_XML_BYTES) {
+            $zip->close();
+            return ['error' => 'File Excel terlalu besar setelah dibuka'];
+        }
+    }
     $sheetXml = $zip->getFromName('xl/worksheets/sheet1.xml');
     if ($sheetXml === false) {
         // The first sheet is not always called sheet1.
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $name = $zip->getNameIndex($i);
-            if (preg_match('#^xl/worksheets/sheet\d+\.xml$#', $name)) { $sheetXml = $zip->getFromIndex($i); break; }
+            if (preg_match('#^xl/worksheets/sheet\d+\.xml$#', $name)) {
+                if ($zip->statIndex($i)['size'] > SETORAN_MAX_XML_BYTES) { $zip->close(); return ['error' => 'File Excel terlalu besar setelah dibuka']; }
+                $sheetXml = $zip->getFromIndex($i);
+                break;
+            }
         }
     }
     $stringsXml = $zip->getFromName('xl/sharedStrings.xml');
@@ -244,9 +260,11 @@ function setoranMatchedTransactions(mysqli $conn, string $schema, string $compan
     }
     $stmt->close();
 
+    // Only the flags of this day's sales, not every flag the outlet ever set (A2-034).
     $flags = [];
-    $stmt = $conn->prepare("SELECT transaction_id FROM {$schema}.setoran_qris_flag WHERE company_id = ? AND status = 'received'");
-    $stmt->bind_param('s', $companyId);
+    $stmt = $conn->prepare("SELECT f.transaction_id FROM {$schema}.setoran_qris_flag f JOIN {$schema}.transaction t ON t.transaction_id = f.transaction_id
+        WHERE f.company_id = ? AND f.status = 'received' AND t.company_id = ? AND t.transaction_date = ?");
+    $stmt->bind_param('sss', $companyId, $companyId, $date);
     $stmt->execute();
     foreach ($stmt->get_result() as $r) {
         $flags[$r['transaction_id']] = true;

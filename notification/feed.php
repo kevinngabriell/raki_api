@@ -31,8 +31,6 @@ if (isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) 
     return;
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -55,10 +53,21 @@ try {
             $unread = (int)$stmt->get_result()->fetch_row()[0];
             $stmt->close();
 
+            // Older pages: ?before=<created_at of the last item you have> (cursor, A3-024). Without it, the newest page.
+            $pageWhere = $where . ($unreadOnly ? ' AND is_read = 0' : '');
+            $pageTypes = $types . 's';
+            $before = isset($_GET['before']) && is_string($_GET['before']) ? trim($_GET['before']) : '';
+            if ($before !== '') {
+                $b = DateTime::createFromFormat('Y-m-d H:i:s', $before);
+                if (!$b || $b->format('Y-m-d H:i:s') !== $before) jsonResponse(400, 'before harus berformat YYYY-MM-DD HH:MM:SS');
+                $pageWhere .= ' AND created_at < ?';
+                $params[] = $before;
+                $pageTypes .= 's';
+            }
             $stmt = $conn->prepare("SELECT notification_id, type, title, message, is_read, created_at, resource_type, resource_id, company_id FROM {$schema}.app_notification
-                WHERE $where" . ($unreadOnly ? ' AND is_read = 0' : '') . " ORDER BY created_at DESC LIMIT ?");
+                WHERE $pageWhere ORDER BY created_at DESC, notification_id DESC LIMIT ?");
             $params[] = $limit;
-            $stmt->bind_param($types . 'si', ...$params);
+            $stmt->bind_param($pageTypes . 'i', ...$params);
             $stmt->execute();
             $items = [];
             foreach ($stmt->get_result() as $r) {
@@ -66,12 +75,12 @@ try {
                             'created_at' => $r['created_at'], 'resource_type' => $r['resource_type'], 'resource_id' => $r['resource_id'], 'company_id' => $r['company_id']];
             }
             $stmt->close();
-            jsonResponse(200, 'Notifications fetched', ['unread_count' => $unread, 'items' => $items]);
+            jsonResponse(200, 'Notifications fetched', ['unread_count' => $unread, 'items' => $items,
+                'next_before' => count($items) === $limit ? $items[count($items) - 1]['created_at'] : null]);
             break;
 
         case 'PATCH':
-            $inp = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($inp)) jsonResponse(400, 'Invalid JSON body');
+            $inp = readJsonBody();
             $where = "company_id IN ($in) AND (user_id IS NULL OR user_id = ?) AND is_read = 0";
             $params = array_merge($companies, [$user]);
             $ptypes = $types . 's';
@@ -95,7 +104,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/notification/feed.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

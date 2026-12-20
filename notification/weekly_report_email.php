@@ -270,11 +270,6 @@ if ($isCli) {
 
 // ── HTTP endpoint ─────────────────────────────────────────────────────────────
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 if (!in_array($_SERVER['REQUEST_METHOD'], ['GET', 'POST'], true)) {
     jsonResponse(405, 'Method Not Allowed. Use GET or POST.');
 }

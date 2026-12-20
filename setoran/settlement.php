@@ -11,8 +11,6 @@ require_once 'lib.php';
 
 const SETORAN_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 try {
     $decoded = requireAuth();
     $conn = DB::conn();
@@ -41,8 +39,9 @@ try {
     }
     if (isset($parsed['error'])) jsonResponse(400, $parsed['error']);
     $rows = $parsed['rows'];
+    if (count($rows) > SETORAN_MAX_ROWS) jsonResponse(400, 'File terlalu panjang (maksimal ' . SETORAN_MAX_ROWS . ' baris)');
 
-    $id = 'set' . uniqid();
+    $id = 'set' . bin2hex(random_bytes(8));
     $by = $decoded->username;
     $count = count($rows);
     $conn->begin_transaction();
@@ -59,13 +58,19 @@ try {
         $stmt->bind_param('sssssis', $id, $companyId, $date, $kind, $name, $count, $by);
         $stmt->execute();
         $stmt->close();
-        $stmt = $conn->prepare("INSERT INTO {$schema}.setoran_settlement_row (settlement_id, row_no, amount, paid_time) VALUES (?, ?, ?, ?)");
-        foreach ($rows as $i => $r) {
-            $no = $i + 1;
-            $stmt->bind_param('siis', $id, $no, $r['amount'], $r['time']);
+        // Multi-row inserts, 500 rows a statement, instead of one round trip per row (A2-034).
+        foreach (array_chunk($rows, 500, true) as $chunk) {
+            $marks = [];
+            $params = [];
+            foreach ($chunk as $i => $r) {
+                $marks[] = '(?, ?, ?, ?)';
+                array_push($params, $id, $i + 1, (int)$r['amount'], $r['time']);
+            }
+            $stmt = $conn->prepare("INSERT INTO {$schema}.setoran_settlement_row (settlement_id, row_no, amount, paid_time) VALUES " . implode(', ', $marks));
+            $stmt->bind_param(str_repeat('siis', count($chunk)), ...$params);
             $stmt->execute();
+            $stmt->close();
         }
-        $stmt->close();
         $conn->commit();
     } catch (Throwable $e) {
         $conn->rollback();
@@ -74,7 +79,9 @@ try {
 
     jsonResponse(201, 'Settlement diunggah', ['settlement_id' => $id, 'file' => $name, 'rows' => $count]);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/setoran/settlement.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

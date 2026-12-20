@@ -8,8 +8,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -46,6 +44,13 @@ try {
         jsonResponse(409, 'Pembayaran hanya untuk order Mitra yang sudah diterima', ['reason' => 'not_billable']);
     }
 
+    // The proof is uploaded BEFORE the transaction opens: a slow object store must not hold the order row locked, and a failed
+    // payment removes the file again below (A3-029).
+    $proofUrl = null;
+    if (!empty($_FILES['proof']) && ($_FILES['proof']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+        [$proofUrl] = handle_menu_image_upload($_FILES['proof'], 'supply-payment', false);
+    }
+
     $conn->begin_transaction();
     try {
         // Lock the order so two payments cannot both pass the "remaining" check.
@@ -64,12 +69,7 @@ try {
             jsonResponse(409, 'Jumlah melebihi sisa tagihan (Rp ' . number_format($remaining, 0, ',', '.') . ')', ['reason' => 'over_payment', 'remaining' => $remaining]);
         }
 
-        if (!empty($_FILES['proof']) && ($_FILES['proof']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
-            [$proofUrl, $proofThumb] = handle_menu_image_upload($_FILES['proof'], 'supply-payment');
-            delete_menu_image_urls([$proofThumb]);
-        }
-
-        $id = 'spay' . uniqid();
+        $id = 'spay' . bin2hex(random_bytes(8));
         $by = $decoded->username;
         $stmt = $conn->prepare("INSERT INTO {$schema}.supply_payment (payment_id, supply_order_id, amount, paid_on, method, proof_url, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)");
         $stmt->bind_param('ssissss', $id, $orderId, $amount, $paidOn, $method, $proofUrl, $by);
@@ -86,7 +86,9 @@ try {
 } catch (ApiException $e) {
     throw $e;
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/supply/payment.php', 'method' => 'POST',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

@@ -7,15 +7,10 @@ require_once '../config.php';
 require_once '../log.php';
 
 // GET /dashboard/forecast.php?company_id&date=YYYY-MM-DD   (default: tomorrow)
-// Prediksi Produksi: for each menu, the average cups sold on that weekday over the last 4 weeks.
+// Prediksi Produksi: for each menu, the average cups sold on that weekday over the last 4 weeks (only the weeks that had sales).
 // -> { total_cups, last_week_same_day, menus: [{ menu_name, cups, change }] }
 // `change` = predicted cups minus the cups sold on the same weekday last week.
 // Add-ons are left out (they are not produced ahead).
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
 
 function cupsPerMenu(mysqli $conn, string $schema, string $companyId, array $dates): array {
     [$in, $types] = accessInList($dates);
@@ -61,13 +56,21 @@ try {
     }
     $lastWeekDate = $history[0];
 
+    // Divide by the weeks that actually have sales, not a fixed 4: a new outlet (or a closed week) would otherwise be predicted far too low (A3-045).
+    [$inHist, $histTypes] = accessInList($history);
+    $stmtWeeks = $conn->prepare("SELECT COUNT(DISTINCT transaction_date) FROM " . DB_SCHEMA . ".transaction WHERE company_id = ? AND transaction_date IN ($inHist)");
+    $stmtWeeks->bind_param('s' . $histTypes, $companyId, ...$history);
+    $stmtWeeks->execute();
+    $weeksWithData = max(1, (int)($stmtWeeks->get_result()->fetch_row()[0] ?? 0));
+    $stmtWeeks->close();
+
     $avg = cupsPerMenu($conn, DB_SCHEMA, $companyId, $history);
     $last = cupsPerMenu($conn, DB_SCHEMA, $companyId, [$lastWeekDate]);
 
     $menus = [];
     $total = 0;
     foreach ($avg as $id => $row) {
-        $cups = (int)ceil($row['cups'] / $weeks);
+        $cups = (int)round($row['cups'] / $weeksWithData);
         if ($cups <= 0) {
             continue;
         }
@@ -81,13 +84,15 @@ try {
         'last_week_same_day' => array_sum(array_column($last, 'cups')),
         'menus'              => $menus,
     ]);
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/dashboard/forecast.php',
         'method'        => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
     ]);
     jsonResponse(500, 'Internal Server Error');
 }
