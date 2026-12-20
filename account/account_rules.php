@@ -358,12 +358,9 @@ function accountResetBlockReason($status): ?string {
     }
 }
 
-// 6281234567890 => 6281•••••890 (first 4 and last 3 digits; at least 3 dots). Matches the dashboard's maskPhone().
-function accountMaskPhone(string $phone): string {
+// 6281234567890 => ••••••890 (last 3 digits only, B1/D2-005): shown back to the person who typed the number, nothing more.
+function accountMaskPhoneTail(string $phone): string {
     $digits = preg_replace('/\D/', '', $phone);
-    if (strlen($digits) <= 7) {
-        return str_repeat('•', max(strlen($digits), 3));
-    }
-    return substr($digits, 0, 4) . str_repeat('•', max(strlen($digits) - 7, 3)) . substr($digits, -3);
+    return '••••••' . substr($digits, -3);
 }
 

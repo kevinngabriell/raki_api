@@ -271,34 +271,43 @@ Verify an OTP code and receive a JWT token.
 
 ### POST /account/forgot_password.php — Request Reset OTP
 
-Send a one-time password via WhatsApp to the phone number linked to a username, to start a password reset.
+Send a one-time password via WhatsApp to the number on file for an account, to start a password reset.
 
 **Auth:** None
 
-**Rate limits:** 1 request per 3 minutes per username; account locked after 10 requests in 24 hours. Tracked separately from the login OTP rate limit.
+**Rate limits:** 10 requests per hour per IP; per number, 1 code per 3 minutes and 10 per 24 hours. Tracked separately from the login OTP rate limit.
 
-**Request Body:**
+**Request Body** (exactly one of the two):
 
 ```json
-{
-  "username": "driver001"
-}
+{ "username": "driver001" }
+```
+
+```json
+{ "phone_number": "6281234567890" }
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `username` | string | Yes | Username of the account to reset |
+| `username` | string | One of | Username of the account to reset |
+| `phone_number` | string | One of | WhatsApp number (`62…`, `08…` or `+62…`). A malformed number is a 400; it says nothing about any account |
 
-**Response 200:**
+**Response 200 (always the same shape, B1):**
 
 ```json
 {
   "status_code": 200,
-  "status_message": "If the account exists, an OTP has been sent"
+  "status_message": "Jika akun terdaftar, kode OTP dikirim ke WhatsApp-nya",
+  "data": {
+    "username": "driver001",
+    "masked_phone": null,
+    "otp_expires_in": 300,
+    "resend_in": 180
+  }
 }
 ```
 
-Note: this response is returned whether or not the username exists, to avoid leaking which usernames are registered.
+The same 200 comes back whether the account does not exist, is pending or inactive, has no number, is ambiguous (one number, several accounts), is inside the resend cooldown, hit the 24 h cap, or the WhatsApp send failed, so the endpoint cannot be used to find out which usernames or numbers exist. `username` and `masked_phone` only echo what the caller typed: their own username, or `••••••` plus the last 3 digits of their own number (`null` when a username was typed). The WhatsApp message is sent after the response is flushed (php-fpm), so the response time does not depend on whether a code went out. Pending/inactive accounts are told by WhatsApp/admin, not by this API.
 
 ---
 
@@ -308,18 +317,19 @@ Verify the OTP sent for a password reset and receive a short-lived reset token.
 
 **Auth:** None
 
-**Request Body:**
+**Request Body** (`otp` plus exactly one of `username` / `phone_number`):
 
 ```json
 {
-  "username": "driver001",
+  "phone_number": "6281234567890",
   "otp": "123456"
 }
 ```
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `username` | string | Yes | Username used to request the OTP |
+| `username` | string | One of | Same identifier used to request the OTP |
+| `phone_number` | string | One of | Same identifier used to request the OTP |
 | `otp` | string | Yes | 6-digit OTP code |
 
 **Response 200:**
@@ -330,12 +340,15 @@ Verify the OTP sent for a password reset and receive a short-lived reset token.
   "status_message": "OTP verified",
   "data": {
     "reset_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
-    "expires_in": 1753378800
+    "expires_in": 1753378800,
+    "username": "driver001"
   }
 }
 ```
 
-`reset_token` is a short-lived JWT (10 minutes) that must be passed to `PATCH /account/forgot_password.php` to actually set the new password. The OTP itself is single-use and is marked consumed as soon as it's verified.
+`username` is revealed only here, to someone who just proved they hold the account's WhatsApp. `reset_token` is a short-lived JWT (10 minutes) that must be passed to `PATCH /account/forgot_password.php` to actually set the new password. The OTP itself is single-use and is marked consumed as soon as it's verified.
+
+**Failures:** a wrong, expired, unknown-account or unusable code is always `400 Invalid OTP` (no `attempts_left`, no `410`). The 3rd wrong guess burns the code: `429 too_many_attempts`. A guess against an account that does not exist behaves the same (400, then 429 on the 3rd), so guessing cannot tell the two apart.
 
 ---
 
@@ -400,6 +413,48 @@ Retrieve the authenticated user's profile.
   }
 }
 ```
+
+---
+
+### PATCH /account/profile.php
+
+Change the authenticated user's own profile. Only the fields sent are touched.
+
+**Auth:** Bearer Token
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `first_name`, `language` | string | Change freely |
+| `username`, `email` | string | Need `current_password`. A username change returns a fresh `token` (the JWT carries the username) |
+| `phone_number` | string | Needs `current_password` **and** a code sent to the new number (two steps, below) |
+| `current_password` | string | 5 wrong tries per 15 minutes lock the check |
+| `phone_otp` | string | 6-digit code from step 1 of a phone change |
+
+**Changing the phone number (B2).** A new number is saved only after its owner shows a code sent to that number over WhatsApp:
+
+1. `PATCH { "phone_number": "0812…", "current_password": "…" }`. Other fields in the same request are saved at once; the phone is **not**. The answer carries `phone_otp_required: true`, `masked_phone` (`••••••` + last 3 digits), `otp_expires_in` (300 s) and `resend_in` (180 s), and the code goes to the new number (after the response is flushed).
+2. `PATCH { "phone_number": "0812…", "current_password": "…", "phone_otp": "123456" }` saves the number and answers `changed: ["phone_number"]`.
+
+Failures: `400` wrong, expired or already used code (the same message for all); `429` the 3rd wrong code burns it, a new code within 3 minutes, more than 5 code requests per hour per user or 10 per number per day; `409` the number belongs to another account. Codes use `otp_codes.purpose = 'change_contact'`.
+
+**Response 200:**
+
+```json
+{
+  "status_code": 200,
+  "status_message": "Profil berhasil diperbarui",
+  "data": {
+    "changed": ["first_name"],
+    "phone_otp_required": true,
+    "masked_phone": "••••••022",
+    "otp_expires_in": 300,
+    "resend_in": 180,
+    "user": { "user_id": "usr_abc123", "username": "driver001", "phone_number": "628123456789" }
+  }
+}
+```
+
+`phone_otp_required`, `masked_phone`, `otp_expires_in` and `resend_in` appear only while a phone change waits for its code. `token` and `expires_in` appear only after a username change.
 
 ---
 
@@ -1036,47 +1091,6 @@ Get weekly performance statistics for a driver.
 
 ---
 
-### GET /session/nearby-abang.php
-
-Get active drivers near a geographic coordinate. **No authentication required.**
-
-**Query Parameters:**
-
-| Parameter | Type | Required | Default | Description |
-|-----------|------|----------|---------|-------------|
-| `lat` | float | Yes | — | Latitude |
-| `lng` | float | Yes | — | Longitude |
-| `radius` | float | No | 3.0 | Search radius in km (max 50) |
-
-**Response 200:**
-
-```json
-{
-  "status_code": 200,
-  "status_message": "Nearby abang found",
-  "data": [
-    {
-      "id": "ses_6abc123",
-      "name": "Abang 6281****789",
-      "lat": -6.2088,
-      "lng": 106.8456,
-      "distance_km": 1.24,
-      "stocks": [
-        {
-          "menu_id": "menu001",
-          "menu_name": "Kopi Susu",
-          "thumb_url": "...",
-          "price": 15000,
-          "qty_left": 25
-        }
-      ]
-    }
-  ]
-}
-```
-
----
-
 ## Offline POS
 
 Used by the POS when the device loses internet (raki-dashboard `docs/pos-offline-mode-requirements.md`). Schema: `migrations/010_pos_offline_sync.sql`.
@@ -1144,68 +1158,7 @@ Each transaction takes the same fields as [POST /transaction/index.php](#post-tr
 
 Queue numbers for Outlet sales are issued here, in the order the sales are synced.
 
-## POS Transaction
-
-### POST /pos/transaction.php
-
-Create a POS transaction linked to the active session.
-
-**Auth:** Bearer Token
-
-**Request Body:**
-
-```json
-{
-  "items": [
-    { "menu_id": "menu001", "quantity": 2, "unit_price": 15000 }
-  ],
-  "payments": [
-    { "payment_method": "cash", "amount": 30000 }
-  ],
-  "latitude": -6.2088,
-  "longitude": 106.8456
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `items` | array | Yes | Array of `{ menu_id, quantity, unit_price }` |
-| `payments` | array | Yes | Array of `{ payment_method, amount }`. Methods: `cash`, `qris` |
-| `latitude` | float | No | GPS latitude |
-| `longitude` | float | No | GPS longitude |
-
-**Response 201:**
-
-```json
-{
-  "status_code": 201,
-  "status_message": "POS transaction created",
-  "data": {
-    "transaction_id": "trx6abc123",
-    "session_id": "ses_6abc123",
-    "company_id": "company6abc123",
-    "transaction_date": "2026-06-24 10:30:00",
-    "total_amount": 30000,
-    "latitude": -6.2088,
-    "longitude": 106.8456,
-    "total_item": 2,
-    "items": [
-      {
-        "detail_id": "trd6abc",
-        "menu_id": "menu001",
-        "quantity": 2,
-        "unit_price": 15000,
-        "subtotal": 30000
-      }
-    ],
-    "payments": [
-      { "payment_method": "cash", "amount": 30000 }
-    ]
-  }
-}
-```
-
----
+## POS QRIS
 
 ### GET /pos/qris-static.php
 

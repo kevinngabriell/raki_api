@@ -128,9 +128,8 @@ check('suspended cannot reset', accountResetBlockReason('suspended'), 'inactive'
 check('nonaktif cannot reset', accountResetBlockReason('nonaktif'), 'inactive');
 check('verified may reset', accountResetBlockReason('verified'), null);
 check('legacy NULL status may reset', accountResetBlockReason(null), null);
-check('mask 62 number', accountMaskPhone('6281234567890'), '6281••••••890');
-check('mask short number', accountMaskPhone('62812'), '•••••');
-check('mask ignores + and spaces', accountMaskPhone('+62 812 3456 7890'), '6281••••••890');
+check('tail mask shows only the last 3 digits', accountMaskPhoneTail('6281234567890'), '••••••890');
+check('tail mask ignores + and spaces', accountMaskPhoneTail('+62 812 3456 7890'), '••••••890');
 
 // Company codes and driver sign-ups.
 check('code normalizes case, spaces and dashes', accountNormalizeCompanyCode(' kr7-4qx2 '), 'KR74QX2');

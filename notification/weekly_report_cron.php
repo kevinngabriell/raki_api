@@ -138,7 +138,14 @@ foreach ($targets as $user) {
         echo '[' . $now->format('Y-m-d H:i:s') . '] Sending to ' . $email . ' (company: ' . $companyId . ')' . PHP_EOL;
     }
 
-    $result = sendWeeklyReportEmail($conn, $schema, $email, $recipientName, $companyId, $startDate, $endDate);
+    // B19 / A3-027: an Owner of the Pusat (head office) company gets the summary of every outlet in one email (an empty company
+    // id means "all outlets except the test company", see buildWeeklyReportData). Any other Owner gets only their own company.
+    $reportCompany = (string)$companyId === accessPusatCompanyId() ? null : $companyId;
+    if ($isCli && $reportCompany === null) {
+        echo '[' . $now->format('Y-m-d H:i:s') . '] ' . $email . ' is Pusat: report covers all outlets' . PHP_EOL;
+    }
+
+    $result = sendWeeklyReportEmail($conn, $schema, $email, $recipientName, $reportCompany, $startDate, $endDate);
 
     if ($result['success']) {
         $anySuccess = true;

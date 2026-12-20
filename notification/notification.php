@@ -37,6 +37,38 @@ function htmlText($value): string {
     return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+/**
+ * True when someone in $companyId whose phone number is the PIC number has switched general_notif off (B20).
+ * Fails open (sends) on any lookup problem, so a missing table can never silence a recap by accident.
+ */
+function notificationOptedOut(mysqli $conn, string $coreSchema, string $schema, string $companyId, string $picContact): bool {
+    $pic = waDigits($picContact);
+    if ($pic === null) {
+        return false;
+    }
+    try {
+        $stmt = $conn->prepare("SELECT u.phone_number
+                                FROM {$coreSchema}.app_user u
+                                JOIN {$schema}.user_notification_settings s ON s.username = u.username
+                                WHERE u.company_id = ? AND s.general_notif = 0");
+        if (!$stmt) {
+            return false;
+        }
+        $stmt->bind_param('s', $companyId);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $stmt->close();
+        while ($res && ($row = $res->fetch_assoc())) {
+            if (waDigits($row['phone_number'] ?? '') === $pic) {
+                return true;
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('notificationOptedOut: ' . $e->getMessage());
+    }
+    return false;
+}
+
 function sendWhatsAppText($chatId, $text, $session = WAHA_SESSION) {
     $conn = DB::conn();
 
@@ -255,6 +287,16 @@ foreach ($targets as $target) {
     $companyId   = $target['company_id'];
     $companyName = $target['company_name'];
     $picContact  = $target['pic_contact'];
+
+    // B20 / A3-038: honour the user's own switch. The recap goes to the company's PIC number; when a user of this company with that
+    // number has turned general_notif off (notification/settings.php), the recap is not sent. No settings row = on (the default).
+    if (notificationOptedOut($conn, $coreSchema, $schema, (string)$companyId, (string)$picContact)) {
+        if ($isCli) {
+            echo "[" . $now->format('Y-m-d H:i:s') . "] Skipped {$companyName} ({$companyId}): PIC turned notifications off\n";
+        }
+        $results[] = ['company_id' => $companyId, 'success' => true, 'skipped' => 'opted_out'];
+        continue;
+    }
 
     if ($isCli) {
         echo "[" . $now->format('Y-m-d H:i:s') . "] Processing company: {$companyName} ({$companyId})\n";

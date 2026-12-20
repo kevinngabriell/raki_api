@@ -1300,39 +1300,6 @@
           }
         },
         {
-          "name": "Find Nearby Drivers",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{base_url}}/session/nearby-abang.php?lat=-6.200000&lng=106.816666&radius=3",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "session",
-                "nearby-abang.php"
-              ],
-              "query": [
-                {
-                  "key": "lat",
-                  "value": "-6.200000"
-                },
-                {
-                  "key": "lng",
-                  "value": "106.816666"
-                },
-                {
-                  "key": "radius",
-                  "value": "3",
-                  "description": "Search radius in km (max 50)"
-                }
-              ]
-            },
-            "description": "Find nearby active drivers by GPS coordinates. Public endpoint."
-          }
-        },
-        {
           "name": "List Active Drivers",
           "request": {
             "method": "GET",
@@ -1374,33 +1341,6 @@
       "name": "POS",
       "description": "Point of sale transactions and queue management",
       "item": [
-        {
-          "name": "Create POS Transaction",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"items\": [\n    {\"menu_id\": \"menu001\", \"quantity\": 2, \"unit_price\": 18000}\n  ],\n  \"payments\": [\n    {\"payment_method\": \"cash\", \"amount\": 36000}\n  ],\n  \"latitude\": -6.2,\n  \"longitude\": 106.8\n}"
-            },
-            "url": {
-              "raw": "{{base_url}}/pos/transaction.php",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "pos",
-                "transaction.php"
-              ]
-            },
-            "description": "Create a POS transaction linked to an active work session. Payments must match total."
-          }
-        },
         {
           "name": "POS History",
           "request": {
