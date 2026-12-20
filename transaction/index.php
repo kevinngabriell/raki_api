@@ -303,6 +303,9 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     $result = $stmt->get_result();
     $transactions = [];
     while ($row = $result->fetch_assoc()) {
+        // Whole rupiah / counts as numbers, like the detail and create responses (D8 / A2-047); MySQL hands DECIMAL back as a string.
+        $row['total_amount'] = moneyInt($row['total_amount']);
+        $row['total_item']   = $row['total_item'] !== null ? (int)$row['total_item'] : null;
         $transactions[] = $row;
     }
 

@@ -19,7 +19,7 @@ const OTP_MAX_ATTEMPTS = ACCOUNT_RESET_OTP_MAX_ATTEMPTS;
 function findResetAccount($conn, string $coreSchema, string $appId, string $username, string $phone)
 {
     if ($username !== '') {
-        $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
+        $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status, password FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
         $stmt->bind_param('ss', $username, $appId);
     } else {
         $normalized = accountNormalizePhone($phone);
@@ -27,7 +27,7 @@ function findResetAccount($conn, string $coreSchema, string $appId, string $user
             return null;
         }
         [$a, $b, $c] = accountPhoneVariants($normalized);
-        $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status FROM {$coreSchema}.app_user
+        $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status, password FROM {$coreSchema}.app_user
                                 WHERE app_id = ? AND (phone_number IN (?, ?, ?) OR phone_e164 IN (?, ?, ?)) LIMIT 2");
         $stmt->bind_param('sssssss', $appId, $a, $b, $c, $a, $b, $c);
     }
@@ -44,6 +44,31 @@ function findResetAccount($conn, string $coreSchema, string $appId, string $user
     return $result->num_rows === 1 ? $result->fetch_assoc() : null;
 }
 
+/** An account that may receive / use a reset code: found, unambiguous, active and with a number on file. */
+function resetEligibleAccount($user): bool
+{
+    return is_array($user)
+        && accountResetBlockReason($user['account_status'] ?? null) === null
+        && !empty($user['phone_number']);
+}
+
+/**
+ * B1 / A1-013 / D2-005: ONE answer for every outcome (unknown account, pending, inactive, no number, ambiguous number, too soon,
+ * 24 h cap, WhatsApp down), so the endpoint cannot be used to find out which usernames or numbers exist, or in what state.
+ * Only what the caller typed comes back: their own username, or the last 3 digits of their own number. The WhatsApp message goes
+ * out after the response is flushed (php-fpm), which also keeps the response time the same whether or not a code was sent.
+ */
+function resetRequestAnswer(string $username, string $phone): never
+{
+    $normalized = $phone !== '' ? accountNormalizePhone($phone) : null;
+    jsonResponse(200, 'Jika akun terdaftar, kode OTP dikirim ke WhatsApp-nya', [
+        'username'       => $username,
+        'masked_phone'   => $normalized !== null ? accountMaskPhoneTail($normalized) : null,
+        'otp_expires_in' => ACCOUNT_RESET_OTP_TTL_SECONDS,
+        'resend_in'      => ACCOUNT_RESET_RESEND_SECONDS,
+    ]);
+}
+
 function requestPasswordResetOTP($conn, array $input)
 {
     $conn = DB::conn();
@@ -52,43 +77,32 @@ function requestPasswordResetOTP($conn, array $input)
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
     // Either field, never both.
-    $username = bodyString($input, 'username');
-    $phone    = bodyString($input, 'phone_number');
+    $typedUsername = bodyString($input, 'username');
+    $typedPhone    = bodyString($input, 'phone_number');
 
     // A1-004: each request sends a WhatsApp message; also stops username/phone enumeration at speed.
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('reset_request_ip', getUserIP()), 10, 3600));
 
-    if ($username === '' && $phone === '') {
+    if ($typedUsername === '' && $typedPhone === '') {
         jsonResponse(400, 'Username or phone_number is required');
     }
-    if ($username !== '' && $phone !== '') {
+    if ($typedUsername !== '' && $typedPhone !== '') {
         jsonResponse(400, 'Send either username or phone_number, not both');
     }
-
-    $user = findResetAccount($conn, $coreSchema, $appId, $username, $phone);
-
-    if ($user === null) {
-        jsonResponse(404, 'Account not found', ['reason' => 'not_found']);
-    }
-    if ($user === 'ambiguous') {
-        jsonResponse(409, 'This phone number belongs to more than one account, use the username instead', ['reason' => 'ambiguous_phone']);
+    if ($typedPhone !== '' && accountNormalizePhone($typedPhone) === null) {
+        // About the input only (not about any account): a malformed number can never match anything.
+        jsonResponse(400, 'phone_number is not a valid WhatsApp number');
     }
 
-    $blockReason = accountResetBlockReason($user['account_status'] ?? null);
-    if ($blockReason !== null) {
-        jsonResponse(403, $blockReason === 'pending'
-            ? 'Akun kamu masih menunggu persetujuan admin.'
-            : 'Akun kamu nonaktif. Hubungi admin RAKI.', ['reason' => $blockReason]);
+    $user = findResetAccount($conn, $coreSchema, $appId, $typedUsername, $typedPhone);
+    if (!resetEligibleAccount($user)) {
+        resetRequestAnswer($typedUsername, $typedPhone);
     }
 
     $phone_number = $user['phone_number'];
     $username = $user['username'];
     $identifier = $user['phone_e164'] ?: $phone_number;
     $identityId = $user['identity_id'];
-
-    if (!$phone_number) {
-        jsonResponse(422, 'This account has no phone number registered', ['reason' => 'no_phone']);
-    }
 
     // Per-number 24 h cap (WhatsApp cost).
     $stmt = $conn->prepare("SELECT COUNT(*) AS total_requests
@@ -100,7 +114,7 @@ function requestPasswordResetOTP($conn, array $input)
     $lockData = $stmt->get_result()->fetch_assoc();
     $stmt->close();
     if ((int)($lockData['total_requests'] ?? 0) >= 10) {
-        jsonResponse(423, 'Too many password reset requests, please try again later', ['reason' => 'locked']);
+        resetRequestAnswer($typedUsername, $typedPhone);
     }
 
     $otp       = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -123,45 +137,58 @@ function requestPasswordResetOTP($conn, array $input)
     $created = $stmt->affected_rows === 1;
     $stmt->close();
     if (!$created) {
-        jsonResponse(429, 'Please wait 2–3 minutes before requesting a new OTP', [
-            'reason'   => 'too_soon',
-            'retry_in' => ACCOUNT_RESET_RESEND_SECONDS,
-        ]);
+        resetRequestAnswer($typedUsername, $typedPhone);   // inside the resend cooldown: the earlier code is still valid
     }
 
     $text = "Kode OTP Reset Password RAKI Anda: $otp\nBerlaku selama 5 menit.\nJangan bagikan kode ini kepada siapapun.";
-    $sent = sendWhatsAppText($phone_number, $text);
 
-    if (empty($sent['success'])) {
-        // Nothing reached the user, so don't make them wait out the resend timer for a code they never got.
-        $stmt = $conn->prepare("DELETE FROM {$coreSchema}.otp_codes WHERE otp_id = ?");
-        $stmt->bind_param('s', $otp_id);
-        $stmt->execute();
-        $stmt->close();
+    // Send after the answer is out. Under `php -S` (no fastcgi_finish_request) it simply runs last.
+    register_shutdown_function(static function () use ($conn, $coreSchema, $otp_id, $phone_number, $username, $text): void {
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        }
+        try {
+            $sent = sendWhatsAppText($phone_number, $text);
+        } catch (Throwable $e) {
+            $sent = ['error' => $e->getMessage()];
+        }
 
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 502,
-            'endpoint'      => '/account/forgot_password.php',
-            'method'        => 'POST',
-            'error_message' => 'WhatsApp send failed: ' . ($sent['error'] ?? ('HTTP ' . ($sent['httpCode'] ?? '?'))),
-            'user_identifier' => $username,
-        ]);
-        jsonResponse(502, 'Failed to send the OTP over WhatsApp', ['reason' => 'wa_failed']);
-    }
+        if (empty($sent['success'])) {
+            // Nothing reached the user, so don't make them wait out the resend timer for a code they never got.
+            $stmt = $conn->prepare("DELETE FROM {$coreSchema}.otp_codes WHERE otp_id = ?");
+            $stmt->bind_param('s', $otp_id);
+            $stmt->execute();
+            $stmt->close();
 
-    // The new code is out; only now retire the older ones (an earlier request must not be able to cancel a code you just got, A1-012).
+            logApiError($conn, [
+                'error_level'   => 'error',
+                'http_status'   => 502,
+                'endpoint'      => '/account/forgot_password.php',
+                'method'        => 'POST',
+                'error_message' => 'WhatsApp send failed: ' . ($sent['error'] ?? ('HTTP ' . ($sent['httpCode'] ?? '?'))),
+                'user_identifier' => $username,
+            ]);
+        }
+    });
+
+    // The new code is valid from here on; retire the older ones (an earlier request must not be able to cancel a code you just got, A1-012).
     $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE identifier = ? AND purpose = ? AND used_at IS NULL AND otp_id <> ?");
     $stmt->bind_param('sss', $identifier, $purpose, $otp_id);
     $stmt->execute();
     $stmt->close();
 
-    jsonResponse(200, 'OTP sent', [
-        'username'       => $username,
-        'masked_phone'   => accountMaskPhone($phone_number),
-        'otp_expires_in' => ACCOUNT_RESET_OTP_TTL_SECONDS,
-        'resend_in'      => ACCOUNT_RESET_RESEND_SECONDS,
-    ]);
+    resetRequestAnswer($typedUsername, $typedPhone);
+}
+
+/** The one answer for a wrong, unknown, expired or unusable code (B1): nothing says which of those it was. */
+function resetInvalidOtp(): never
+{
+    jsonResponse(400, 'Invalid OTP');
+}
+
+function resetTooManyAttempts(): never
+{
+    jsonResponse(429, 'Too many failed OTP attempts. Please request a new OTP.', ['reason' => 'too_many_attempts']);
 }
 
 function verifyPasswordResetOTP($conn, array $input)
@@ -171,38 +198,36 @@ function verifyPasswordResetOTP($conn, array $input)
     $purpose = RESET_PASSWORD_PURPOSE;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $username = bodyString($input, 'username');
-    $otp      = is_string($input['otp'] ?? null) || is_int($input['otp'] ?? null) ? (string)$input['otp'] : '';
+    // Same two ways to say who you are as the request step: username, or the WhatsApp number the code went to.
+    $typedUsername = bodyString($input, 'username');
+    $typedPhone    = bodyString($input, 'phone_number');
+    $otp           = is_string($input['otp'] ?? null) || is_int($input['otp'] ?? null) ? (string)$input['otp'] : '';
 
-    if ($username === '' || $otp === '') {
-        jsonResponse(400, 'Username and OTP are required');
+    if (($typedUsername === '' && $typedPhone === '') || $otp === '') {
+        jsonResponse(400, 'Username or phone_number, and OTP are required');
     }
+    if ($typedUsername !== '' && $typedPhone !== '') {
+        jsonResponse(400, 'Send either username or phone_number, not both');
+    }
+    $subject = $typedUsername !== '' ? $typedUsername : (accountNormalizePhone($typedPhone) ?? $typedPhone);
 
     // A1-004: guesses are limited per OTP (below), per account across OTPs, and per IP.
     RateLimiter::enforce(max(
-        RateLimiter::hit(RateLimiter::key('reset_verify_user', $username), 15, 900),
+        RateLimiter::hit(RateLimiter::key('reset_verify_user', $subject), 15, 900),
         RateLimiter::hit(RateLimiter::key('reset_verify_ip', getUserIP()), 40, 900)
     ));
 
-    $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, account_status, password FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
-    $stmt->bind_param('ss', $username, $appId);
-    $stmt->execute();
-    $user_result = $stmt->get_result();
-    $stmt->close();
+    $user = findResetAccount($conn, $coreSchema, $appId, $typedUsername, $typedPhone);
 
-    if (!$user_result || $user_result->num_rows !== 1) {
-        jsonResponse(400, 'Invalid OTP');
+    if (!resetEligibleAccount($user)) {
+        // No such account (or one that can never have been sent a code). Behave like a real account whose code is being guessed:
+        // 400 for the first wrong tries, 429 once the third is used, so the two cannot be told apart by guessing.
+        $ghostLeft = RateLimiter::hit(RateLimiter::key('reset_verify_ghost', $subject), ACCOUNT_RESET_OTP_MAX_ATTEMPTS - 1, ACCOUNT_RESET_OTP_TTL_SECONDS);
+        $ghostLeft > 0 ? resetTooManyAttempts() : resetInvalidOtp();
     }
 
-    $user = $user_result->fetch_assoc();
     $username   = $user['username'];
     $identifier = $user['phone_e164'] ?: $user['phone_number'];
-
-    // The account may have been switched off since the code was sent.
-    $blockReason = accountResetBlockReason($user['account_status'] ?? null);
-    if ($blockReason !== null) {
-        jsonResponse(403, 'Akun ini tidak bisa mengatur ulang password.', ['reason' => $blockReason]);
-    }
 
     $stmt = $conn->prepare("SELECT otp_id, otp_hash, expire_at, attempt_count
                             FROM {$coreSchema}.otp_codes
@@ -214,7 +239,7 @@ function verifyPasswordResetOTP($conn, array $input)
     $stmt->close();
 
     if (!$otp_result || $otp_result->num_rows !== 1) {
-        jsonResponse(400, 'Invalid OTP', ['attempts_left' => 0]);
+        resetInvalidOtp();
     }
 
     $otp_row = $otp_result->fetch_assoc();
@@ -222,11 +247,11 @@ function verifyPasswordResetOTP($conn, array $input)
 
     if ((int)$otp_row['attempt_count'] >= $maxAttempts) {
         burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
-        jsonResponse(429, 'Too many failed OTP attempts. Please request a new OTP.', ['reason' => 'too_many_attempts']);
+        resetTooManyAttempts();
     }
 
     if (strtotime($otp_row['expire_at']) < time()) {
-        jsonResponse(410, 'OTP expired', ['reason' => 'expired']);
+        resetInvalidOtp();   // the client already counts the 5 minutes down; the server does not need to say "expired"
     }
 
     // Claim the attempt atomically BEFORE comparing (A1-011): concurrent guesses cannot all slip under the limit, and the counter
@@ -238,7 +263,7 @@ function verifyPasswordResetOTP($conn, array $input)
     $stmt->close();
     if (!$claimed) {
         burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
-        jsonResponse(429, 'Too many failed OTP attempts. Please request a new OTP.', ['reason' => 'too_many_attempts']);
+        resetTooManyAttempts();
     }
     $attempts = (int)$otp_row['attempt_count'] + 1;
 
@@ -246,9 +271,9 @@ function verifyPasswordResetOTP($conn, array $input)
         if ($attempts >= $maxAttempts) {
             // Last allowed wrong code: burn it, a new one must be requested.
             burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
-            jsonResponse(429, 'Too many failed OTP attempts. Please request a new OTP.', ['reason' => 'too_many_attempts']);
+            resetTooManyAttempts();
         }
-        jsonResponse(400, 'Invalid OTP', ['attempts_left' => max(0, $maxAttempts - $attempts)]);
+        resetInvalidOtp();
     }
 
     burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
@@ -269,9 +294,11 @@ function verifyPasswordResetOTP($conn, array $input)
 
     $resetToken = JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256');
 
+    // The username is only revealed here, to someone who has just proved they hold the account's WhatsApp (step 3 shows it).
     jsonResponse(200, 'OTP verified', [
         'reset_token' => $resetToken,
         'expires_in'  => $expirationTime,
+        'username'    => $username,
     ]);
 }
 

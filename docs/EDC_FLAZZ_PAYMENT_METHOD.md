@@ -9,7 +9,6 @@ single-tap button (card/e-money tap on a physical EDC machine, settled outside t
 | Endpoint | Accepts `edc_flazz`? |
 |----------|------------------------|
 | `POST /transaction/index.php` | **Yes** — `transaction/index.php:146` |
-| `POST /pos/transaction.php` | **No** — left untouched (legacy/unreferenced endpoint, not used by the current Outlet POS flow) |
 
 There is no role gate on `payment_method` in `transaction/index.php` — any caller can send `edc_flazz`,
 the same as `cash`/`qris`. Restricting the button to the Outlet role is a frontend-only concern.
@@ -92,5 +91,4 @@ the application-level allowlist in `transaction/index.php:146` is necessary but 
 
 ## Not changed
 
-- `pos/transaction.php` — still only accepts `cash`/`qris`. Update it too if it turns out to still be
-  live for some client.
+- `pos/transaction.php` was removed (B6): no calls were ever logged.

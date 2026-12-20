@@ -77,7 +77,7 @@ function offlineStockOverrun(mysqli $conn, string $schema, string $transaction_i
 }
 
 // Cashier roles (app_role.role_name) whose sales get a No. Antrian from pos_queue_counter.
-// The Outlet POS saves through this endpoint; the Abang app uses /pos/transaction.php.
+// Outlet and Abang POS both save through this endpoint (the old /pos/transaction.php was removed: 0 calls in 58 days of logs, B6).
 const QUEUE_NUMBER_ROLES = ['Outlet'];
 
 // Offline sync (occurred_at): how far a device clock may run ahead, and how old a sale may be when it syncs.

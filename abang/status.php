@@ -47,7 +47,7 @@ function getDriverStatus($conn, $schema, $company_id) {
 
     // Latest work_session per driver. work_session.user_id may hold a username,
     // phone_number, or user_id depending on how the session was opened (same
-    // ambiguity handled in session/active-drivers.php and nearby-abang.php), so
+    // ambiguity handled in session/active-drivers.php), so
     // resolve it back to app_user.username before matching against the roster.
     $stmtSessions = $conn->prepare(
         "SELECT COALESCE(au1.username, au2.username, ws.user_id) AS driver_username, ws.session_id, ws.status, ws.started_at, ws.ended_at

@@ -6,7 +6,153 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
+require_once __DIR__ . '/../notification/notification.php';   // sendWhatsAppText
 
+
+// otp_codes.purpose is an ENUM shared with the other Movira apps; 'change_contact' is the value meant for this.
+const PROFILE_PHONE_OTP_PURPOSE = 'change_contact';
+
+/**
+ * B2 / A1-028: a new phone number is only saved once its owner has shown a code sent to THAT number over WhatsApp.
+ * Step 1 (PATCH with phone_number, no phone_otp): validate, send the code to the new number, change nothing about the phone.
+ * Step 2 (PATCH with phone_number + phone_otp): the code is checked and the number is saved.
+ * The caller is logged in and has just given the password, so the answers here may be specific (unlike forgot_password.php).
+ */
+function profilePhoneOtpRequest(mysqli $conn, array $current, string $newPhone): array
+{
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    $purpose    = PROFILE_PHONE_OTP_PURPOSE;
+    $identifier = '+' . $newPhone;
+    $username   = (string)$current['username'];
+
+    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('profile_phone_otp_user', $username), 5, 3600));
+
+    $stmt = $conn->prepare("SELECT COUNT(*) AS n FROM {$coreSchema}.otp_codes WHERE identifier = ? AND purpose = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)");
+    $stmt->bind_param('ss', $identifier, $purpose);
+    $stmt->execute();
+    $n = (int)($stmt->get_result()->fetch_assoc()['n'] ?? 0);
+    $stmt->close();
+    if ($n >= 10) {
+        jsonResponse(429, 'Terlalu banyak permintaan kode ke nomor HP ini. Coba lagi besok.');
+    }
+
+    $otp      = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    $otpId    = 'otp_' . bin2hex(random_bytes(10));
+    $expireAt = date('Y-m-d H:i:s', time() + ACCOUNT_RESET_OTP_TTL_SECONDS);
+    $otpHash  = otpHash($otp);
+    $channel  = 'whatsapp';
+    $ip       = getUserIP();
+    $max      = ACCOUNT_RESET_OTP_MAX_ATTEMPTS;
+    $cooldown = ACCOUNT_RESET_RESEND_SECONDS;
+    $identity = $current['identity_id'] ?? null;
+
+    $stmt = $conn->prepare("INSERT INTO {$coreSchema}.otp_codes (otp_id, identity_id, identifier, channel, purpose, otp_hash, expire_at, attempt_count, max_attempts, ip_address, created_at)
+                            SELECT ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NOW() FROM DUAL
+                            WHERE NOT EXISTS (SELECT 1 FROM {$coreSchema}.otp_codes
+                                              WHERE identifier = ? AND purpose = ? AND created_at > DATE_SUB(NOW(), INTERVAL ? SECOND))");
+    $stmt->bind_param('sssssssisssi', $otpId, $identity, $identifier, $channel, $purpose, $otpHash, $expireAt, $max, $ip, $identifier, $purpose, $cooldown);
+    $stmt->execute();
+    $created = $stmt->affected_rows === 1;
+    $stmt->close();
+    if (!$created) {
+        jsonResponse(429, 'Tunggu 2–3 menit sebelum meminta kode baru ke nomor HP ini', ['reason' => 'too_soon', 'retry_in' => $cooldown]);
+    }
+
+    $text = "Kode verifikasi nomor WhatsApp baru RAKI Anda: $otp\nBerlaku selama 5 menit.\nJangan bagikan kode ini kepada siapapun.";
+    register_shutdown_function(static function () use ($conn, $coreSchema, $otpId, $newPhone, $text, $username): void {
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        }
+        try {
+            $sent = sendWhatsAppText($newPhone, $text);
+        } catch (Throwable $e) {
+            $sent = ['error' => $e->getMessage()];
+        }
+        if (empty($sent['success'])) {
+            // Nothing reached the number: free the cooldown so the user can ask again right away.
+            $stmt = $conn->prepare("DELETE FROM {$coreSchema}.otp_codes WHERE otp_id = ?");
+            $stmt->bind_param('s', $otpId);
+            $stmt->execute();
+            $stmt->close();
+            logApiError($conn, [
+                'error_level'     => 'error',
+                'http_status'     => 502,
+                'endpoint'        => '/account/profile.php',
+                'method'          => 'PATCH',
+                'error_message'   => 'WhatsApp send failed (new phone OTP): ' . ($sent['error'] ?? ('HTTP ' . ($sent['httpCode'] ?? '?'))),
+                'user_identifier' => $username,
+            ]);
+        }
+    });
+
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE identifier = ? AND purpose = ? AND used_at IS NULL AND otp_id <> ?");
+    $stmt->bind_param('sss', $identifier, $purpose, $otpId);
+    $stmt->execute();
+    $stmt->close();
+
+    return [
+        'phone_otp_required' => true,
+        'masked_phone'       => accountMaskPhoneTail($newPhone),
+        'otp_expires_in'     => ACCOUNT_RESET_OTP_TTL_SECONDS,
+        'resend_in'          => ACCOUNT_RESET_RESEND_SECONDS,
+    ];
+}
+
+/** Answers 400/429 unless $otp is the live code that was sent to $newPhone for this user. Burns the code on success. */
+function profilePhoneOtpVerify(mysqli $conn, array $current, string $newPhone, string $otp): void
+{
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    $purpose    = PROFILE_PHONE_OTP_PURPOSE;
+    $identifier = '+' . $newPhone;
+    $identity   = (string)($current['identity_id'] ?? '');
+    $wrong      = static fn() => jsonResponse(400, 'Kode OTP nomor HP salah atau sudah kedaluwarsa');
+
+    RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('profile_phone_verify_user', (string)$current['username']), 10, 900));
+
+    $stmt = $conn->prepare("SELECT otp_id, otp_hash, expire_at, attempt_count FROM {$coreSchema}.otp_codes
+                            WHERE identifier = ? AND purpose = ? AND used_at IS NULL AND (identity_id <=> NULLIF(?, ''))
+                            ORDER BY created_at DESC LIMIT 1");
+    $stmt->bind_param('sss', $identifier, $purpose, $identity);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    $burn = function (string $id) use ($conn, $coreSchema): void {
+        $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE otp_id = ? LIMIT 1");
+        $stmt->bind_param('s', $id);
+        $stmt->execute();
+        $stmt->close();
+    };
+
+    if (!$row || strtotime($row['expire_at']) < time()) {
+        $wrong();
+    }
+    $max = ACCOUNT_RESET_OTP_MAX_ATTEMPTS;
+    if ((int)$row['attempt_count'] >= $max) {
+        $burn($row['otp_id']);
+        jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['reason' => 'too_many_attempts']);
+    }
+
+    // Claim the attempt before comparing, so parallel guesses cannot slip under the limit (same as forgot_password.php).
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET attempt_count = attempt_count + 1 WHERE otp_id = ? AND used_at IS NULL AND attempt_count < ?");
+    $stmt->bind_param('si', $row['otp_id'], $max);
+    $stmt->execute();
+    $claimed = $stmt->affected_rows === 1;
+    $stmt->close();
+    if (!$claimed) {
+        $burn($row['otp_id']);
+        jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['reason' => 'too_many_attempts']);
+    }
+
+    if (!hash_equals($row['otp_hash'], otpHash($otp))) {
+        if ((int)$row['attempt_count'] + 1 >= $max) {
+            $burn($row['otp_id']);
+            jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['reason' => 'too_many_attempts']);
+        }
+        $wrong();
+    }
+    $burn($row['otp_id']);
+}
 
 function getUserProfile($conn, $username) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
@@ -49,7 +195,7 @@ function updateUserProfile($conn, $decoded, $input) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $tokenUsername = $decoded->username;
 
-    $stmt = $conn->prepare("SELECT user_id, username, password, app_id, first_name, phone_number, email, language
+    $stmt = $conn->prepare("SELECT user_id, username, password, app_id, first_name, phone_number, email, language, identity_id
                             FROM {$coreSchema}.app_user
                             WHERE username = ? AND app_id = ?
                             LIMIT 1");
@@ -119,6 +265,19 @@ function updateUserProfile($conn, $decoded, $input) {
         }
     }
 
+    // B2: the new number must be proved with a code sent to it. Without the code, send one and leave the phone as it is.
+    $phoneOtpPending = [];
+    if (isset($changes['phone_number'])) {
+        $otpIn = is_array($input) && (is_string($input['phone_otp'] ?? null) || is_int($input['phone_otp'] ?? null)) ? trim((string)$input['phone_otp']) : '';
+        if ($otpIn === '') {
+            $phoneOtpPending = profilePhoneOtpRequest($conn, $current, $changes['phone_number']);
+            unset($changes['phone_number']);
+        } else {
+            profilePhoneOtpVerify($conn, $current, $changes['phone_number'], $otpIn);
+        }
+    }
+
+    if ($changes) {
     // Column names come from accountValidateProfileUpdate's fixed set, never from the client.
     $assignments = implode(', ', array_map(fn($col) => "$col = ?", array_keys($changes)));
     $values = array_values($changes);
@@ -147,8 +306,9 @@ function updateUserProfile($conn, $decoded, $input) {
     if ($sensitive) {
         auditLog($conn, $decoded, 'profile.update', 'user', (string)$current['user_id'], null, ['fields' => $sensitive], isset($changes['username']) ? 'username: ' . $tokenUsername . ' -> ' . $changes['username'] : null);
     }
+    }
 
-    $response = ['changed' => array_keys($changes)];
+    $response = ['changed' => array_keys($changes)] + $phoneOtpPending;
 
     if (isset($changes['username'])) {
         // New username, same company/role, and the same session start so the 30-day cap of the login still applies.
