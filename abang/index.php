@@ -11,8 +11,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 /** The abang row in $companyId, or a 404. */
 function abangFind(mysqli $conn, string $companyId, string $username): array {
     $core = MOVIRA_CORE_SCHEMA;
@@ -158,7 +156,9 @@ try {
     }
     jsonResponse(200, 'Data abang disimpan', ['username' => $newUsername ?? $username]);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/abang/index.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

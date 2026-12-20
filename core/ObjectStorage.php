@@ -229,6 +229,7 @@ final class ObjectStorage
             CURLOPT_HTTPHEADER     => $curlHeaders,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT        => 30,
         ]);
         if ($body !== '') {

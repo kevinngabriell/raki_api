@@ -18,15 +18,4 @@ final class ApiException extends RuntimeException
         $this->details = $details;
     }
 
-    public static function from(string $code, array $details = []): self
-    {
-        $entry = ErrorCode::CATALOG[$code] ?? [500, 'Terjadi kesalahan'];
-        $message = $entry[1];
-
-        foreach ($details as $key => $val) {
-            $message = str_replace('{' . $key . '}', (string)$val, $message);
-        }
-
-        return new self($code, $entry[0], $message, $details);
-    }
 }

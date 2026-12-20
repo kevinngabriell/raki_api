@@ -29,8 +29,9 @@ function voucherNormalizeCode($code): string {
     return strtoupper(trim((string)$code));
 }
 
-// One random code of a batch: PREFIX-XXXX.
-function voucherRandomCode(string $prefix, int $length = 4): string {
+// One random code of a batch: PREFIX-XXXXXX. Six characters of a 32-letter alphabet = ~1e9 combinations (it was four, ~1e6, which a
+// script could find in a few thousand guesses, A2-018). Codes already printed with four characters keep working.
+function voucherRandomCode(string $prefix, int $length = 6): string {
     $max = strlen(VOUCHER_CODE_ALPHABET) - 1;
     $suffix = '';
     for ($i = 0; $i < $length; $i++) {
@@ -50,6 +51,73 @@ function voucherComputeDiscount(string $type, int $value, ?int $maxDiscount, int
 
 function voucherChannels($csv): array {
     return promoParseChannels($csv);
+}
+
+// Guessing protection for the code field (A2-018): a user may miss 10 times a minute, then gets a 429. Only misses count, so a
+// cashier typing real codes all day is never slowed down. Keyed by user AND by IP, so neither a shared login nor a shared IP helps a guesser.
+function voucherGuessGate(?string $username): void {
+    $keys = [RateLimiter::key('voucher_miss_ip', getUserIP())];
+    if ($username) {
+        $keys[] = RateLimiter::key('voucher_miss_user', $username);
+    }
+    $wait = 0;
+    foreach ($keys as $k) {
+        $wait = max($wait, RateLimiter::blocked($k, 10, 60));
+    }
+    RateLimiter::enforce($wait);
+}
+
+function voucherGuessMiss(?string $username): void {
+    RateLimiter::hit(RateLimiter::key('voucher_miss_ip', getUserIP()), 10, 60);
+    if ($username) {
+        RateLimiter::hit(RateLimiter::key('voucher_miss_user', $username), 10, 60);
+    }
+    error_log('voucher: unknown code tried by ' . ($username ?: '-'));
+}
+
+// Strict Y-m-d (what the voucher date columns and the string comparisons in voucherEvaluate expect), or null.
+// "tomorrow" or "2026-1-5" passed strtotime() before and were stored as typed (A2-019).
+function voucherNormalizeDate($v): ?string {
+    if (!is_string($v)) {
+        return null;
+    }
+    $d = DateTimeImmutable::createFromFormat('!Y-m-d', trim($v));
+    return ($d && $d->format('Y-m-d') === trim($v)) ? $d->format('Y-m-d') : null;
+}
+
+// One rule set for create and update (A2-019). $t: discount_type, discount_value, min_transaction, max_discount, max_total_usage,
+// start_date, end_date (already normalized). Returns an error message or null.
+function voucherCheckTerms(array $t): ?string {
+    if (!in_array($t['discount_type'], ['nominal', 'percentage'], true)) return 'Invalid discount_type';
+    if ($t['discount_value'] <= 0) return 'discount_value must be greater than 0';
+    if ($t['discount_type'] === 'percentage' && $t['discount_value'] > 100) return 'percentage discount cannot be more than 100';
+    if ($t['discount_value'] > 1000000000) return 'discount_value too large';
+    if ($t['min_transaction'] < 0) return 'min_transaction cannot be negative';
+    if ($t['max_discount'] !== null && $t['max_discount'] < 0) return 'max_discount cannot be negative';
+    if ($t['max_total_usage'] !== null && $t['max_total_usage'] < 1) return 'max_total_usage must be at least 1';
+    if ($t['start_date'] === null || $t['end_date'] === null) return 'Invalid date format (use YYYY-MM-DD)';
+    if ($t['start_date'] > $t['end_date']) return 'start_date cannot be greater than end_date';
+    return null;
+}
+
+// Is $code already a voucher code of any kind: a multi-use code (voucher.voucher_code), a batch prefix, or one code of a unique batch (voucher_code.code)?
+// voucherFindByCode looks at voucher_code first, so a clash would silently send the cashier to the wrong voucher (A2-040).
+function voucherCodeTaken(mysqli $conn, string $schema, string $code, ?string $exceptVoucherId = null): bool {
+    $except = $exceptVoucherId ?? '';
+    $stmt = $conn->prepare("SELECT 1 FROM {$schema}.voucher WHERE voucher_code = ? AND voucher_id <> ? LIMIT 1");
+    $stmt->bind_param('ss', $code, $except);
+    $stmt->execute();
+    $taken = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+    if ($taken) {
+        return true;
+    }
+    $stmt = $conn->prepare("SELECT 1 FROM {$schema}.voucher_code WHERE code = ? AND voucher_id <> ? LIMIT 1");
+    $stmt->bind_param('ss', $code, $except);
+    $stmt->execute();
+    $taken = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+    return $taken;
 }
 
 // The voucher row for a typed code (a multi code, or a code from a unique batch), or null.
@@ -235,7 +303,7 @@ function voucherRecordUse(mysqli $conn, string $schema, string $code, string $tr
         }
     }
 
-    $usageId = 'vcu' . uniqid();
+    $usageId = 'vcu' . bin2hex(random_bytes(8));
     $stmt = $conn->prepare("INSERT INTO {$schema}.voucher_usage (usage_id, voucher_id, transaction_id, user_id, discount_amount, code, company_id, channel) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     $voucherId = $voucher['voucher_id'];
     $matched = $voucher['matched_code'];

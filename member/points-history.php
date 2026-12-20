@@ -9,7 +9,7 @@ require_once '../log.php';
 function getPointsHistory($conn, $schema, $username, $company_id, array $params) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     // 1. Resolve user_id
-    $stmtUser = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? LIMIT 1");
+    $stmtUser = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
 
     if (!$stmtUser) {
         logApiError($conn, [
@@ -24,7 +24,8 @@ function getPointsHistory($conn, $schema, $username, $company_id, array $params)
         jsonResponse(500, 'Failed to prepare statement');
     }
 
-    $stmtUser->bind_param('s', $username);
+    $raki_app_id = ACCOUNT_RAKI_APP_ID;
+    $stmtUser->bind_param('ss', $username, $raki_app_id);
     $stmtUser->execute();
     $userResult = $stmtUser->get_result();
 
@@ -38,6 +39,7 @@ function getPointsHistory($conn, $schema, $username, $company_id, array $params)
     // 2. Pagination
     $page   = isset($params['page'])  ? max(1, (int)$params['page'])  : 1;
     $limit  = pageLimit($params['limit'] ?? null, 15);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $filterType = !empty($params['type']) ? $params['type'] : null;
 
@@ -115,18 +117,8 @@ function getPointsHistory($conn, $schema, $username, $company_id, array $params)
 
     jsonResponse(200, 'Points history', [
         'data' => $data,
-        'pagination' => [
-            'current_page' => $page,
-            'limit'        => $limit,
-            'total_data'   => $total,
-            'total_page'   => (int) ceil($total / $limit),
-        ],
+        'pagination' => paginationMeta((int)$total, (int)$page, (int)$limit),
     ]);
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
 }
 
 try {
@@ -154,15 +146,17 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/member/points-history.php',
         'method'          => '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

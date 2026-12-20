@@ -12,13 +12,9 @@ require_once '../log.php';
 // (cash + QRIS) lands in each method once. edc_flazz is kept apart from cash.
 // -> { date, total_amount, total_trx, methods: [{ payment_method, total_amount, trx_count }] }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
+    requireManager($decoded); // the dashboard is for Owner / Mitra; a till (Outlet, Abang) has no business reading outlet-wide figures (A3-012)
     $conn = DB::conn();
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -67,13 +63,15 @@ try {
         'total_trx'    => $totalTrx,
         'methods'      => $methods,
     ]);
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/dashboard/payments_live.php',
         'method'        => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
     ]);
     jsonResponse(500, 'Internal Server Error');
 }

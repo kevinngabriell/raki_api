@@ -6,6 +6,34 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
+/** One rule set for create and update (A3-022). Returns an error message, or null when the schema is acceptable. */
+function bonusSchemaError($name, $qty, $nominal, $frequency): ?string {
+    if (!is_string($name) || trim($name) === '' || mb_strlen($name) > 100) return 'schema_name wajib diisi (maksimal 100 karakter)';
+    if (!is_int($qty) || $qty < 1 || $qty > 100000) return 'qty harus bilangan bulat 1 - 100000';
+    if (!is_int($nominal) || $nominal < 0 || $nominal > 1000000000) return 'bonus_nominal harus bilangan bulat 0 atau lebih';
+    if (!in_array($frequency, ['daily', 'weekly', 'monthly'], true)) return 'frequency must be one of: daily, weekly, monthly';
+    return null;
+}
+
+/** Whole-number from JSON ("5", 5, 5.0) or null when it is not one. */
+function bonusWhole($v): ?int {
+    if (is_int($v)) return $v;
+    if (is_float($v) && floor($v) === $v) return (int)$v;
+    if (is_string($v) && preg_match('/^-?\d{1,12}$/', trim($v))) return (int)trim($v);
+    return null;
+}
+
+/** Does this outlet already have a schema of the same frequency with this name or this target (other than $exceptId)? */
+function bonusSchemaExists($conn, $schema, string $company_id, string $frequency, string $name, int $qty, ?string $exceptId = null): bool {
+    $except = $exceptId ?? '';
+    $stmt = $conn->prepare("SELECT 1 FROM {$schema}.bonus_schema WHERE company_id = ? AND frequency = ? AND (schema_name = ? OR qty = ?) AND schema_id <> ? LIMIT 1");
+    $stmt->bind_param('sssis', $company_id, $frequency, $name, $qty, $except);
+    $stmt->execute();
+    $found = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+    return $found;
+}
+
 function createBonusSchema($conn, $schema, $input, $username, $company_id){
     $schema_name = $input['schema_name'] ?? null;
     $frequency = $input['frequency'] ?? null;
@@ -40,16 +68,16 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
         jsonResponse(400, 'frequency must be one of: daily, weekly, monthly');
     }
 
-    $qty = (int)$qty;
-    $bonus_nominal = (int)$bonus_nominal;
+    $qty = bonusWhole($qty);
+    $bonus_nominal = bonusWhole($bonus_nominal);
+    $schema_name = is_string($schema_name) ? trim($schema_name) : $schema_name;
+    $problem = bonusSchemaError($schema_name, $qty, $bonus_nominal, $frequency);
+    if ($problem !== null) {
+        jsonResponse(400, $problem);
+    }
 
-    $check_stmt = $conn->prepare("SELECT schema_id FROM {$schema}.bonus_schema WHERE schema_name = ? OR qty = ?");
-    $check_stmt->bind_param('si', $schema_name, $qty);
-    $check_stmt->execute();
-    $check_result = $check_stmt->get_result();
-
-    if ($check_result->num_rows > 0) {
-        $check_stmt->close();
+    // Duplicates are looked for in THIS outlet and frequency only: another outlet having the same name or target was blocking this one.
+    if (bonusSchemaExists($conn, $schema, (string)$company_id, $frequency, $schema_name, $qty)) {
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 400,
@@ -59,11 +87,10 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'Bonus schema has already exists in database');
+        jsonResponse(409, 'Bonus schema has already exists in database');
     }
-    $check_stmt->close();
 
-    $schema_id = "schema" . uniqid();
+    $schema_id = "schema" . bin2hex(random_bytes(8));
     $now = getCurrentDateTimeJakarta();
     $is_active = 1;
 
@@ -90,6 +117,7 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
 
 function getAllBonusSchema($conn, $schema, $params, $company_id, $page = 1, $limit = 10){
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $search = '%' . ($params ?? '') . '%';
 
@@ -101,7 +129,7 @@ function getAllBonusSchema($conn, $schema, $params, $company_id, $page = 1, $lim
     $total = $totalRow['total'];
     $count_stmt->close();
 
-    $query_stmt = $conn->prepare("SELECT * FROM {$schema}.bonus_schema WHERE company_id = ? AND (schema_name LIKE ?) LIMIT ? OFFSET ?");
+    $query_stmt = $conn->prepare("SELECT * FROM {$schema}.bonus_schema WHERE company_id = ? AND (schema_name LIKE ?) ORDER BY qty, schema_id LIMIT ? OFFSET ?");
     $query_stmt->bind_param('ssii', $company_id, $search, $limit, $offset);
     $query_stmt->execute();
     $result = $query_stmt->get_result();
@@ -172,8 +200,11 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
     $schema_id = $input['schema_id'] ?? null;
     $schema_name = $input['schema_name'] ?? null;
     $frequency = $input['frequency'] ?? null;
-    $qty = isset($input['qty']) ? (int)$input['qty'] : null;
-    $bonus_nominal = isset($input['bonus_nominal']) ? (int)$input['bonus_nominal'] : null;
+    $qty = isset($input['qty']) ? bonusWhole($input['qty']) : null;
+    $bonus_nominal = isset($input['bonus_nominal']) ? bonusWhole($input['bonus_nominal']) : null;
+    if ((isset($input['qty']) && $qty === null) || (isset($input['bonus_nominal']) && $bonus_nominal === null)) {
+        jsonResponse(400, 'qty dan bonus_nominal harus bilangan bulat');
+    }
     $is_active = isset($input['is_active']) ? (int)$input['is_active'] : null;
 
     if (!$schema_id) {
@@ -185,16 +216,27 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
         jsonResponse(400, 'frequency must be one of: daily, weekly, monthly');
     }
 
-    $check_stmt = $conn->prepare("SELECT schema_id FROM {$schema}.bonus_schema WHERE schema_id = ? AND company_id = ?");
+    $check_stmt = $conn->prepare("SELECT schema_id, schema_name, qty, bonus_nominal, frequency FROM {$schema}.bonus_schema WHERE schema_id = ? AND company_id = ?");
     $check_stmt->bind_param('ss', $schema_id, $company_id);
     $check_stmt->execute();
-    $check_result = $check_stmt->get_result();
+    $existing = $check_stmt->get_result()->fetch_assoc();
+    $check_stmt->close();
 
-    if (!$check_result || $check_result->num_rows === 0) {
-        $check_stmt->close();
+    if (!$existing) {
         jsonResponse(404, 'Bonus schema not found');
     }
-    $check_stmt->close();
+    // The same rules as create, on what the schema will look like after this edit.
+    $mName = $schema_name !== null ? trim((string)$schema_name) : $existing['schema_name'];
+    $mQty = $qty ?? (int)$existing['qty'];
+    $mNominal = $bonus_nominal ?? (int)$existing['bonus_nominal'];
+    $mFreq = $frequency ?? $existing['frequency'];
+    $problem = bonusSchemaError($mName, $mQty, $mNominal, $mFreq);
+    if ($problem !== null) {
+        jsonResponse(400, $problem);
+    }
+    if (bonusSchemaExists($conn, $schema, (string)$company_id, $mFreq, $mName, $mQty, $schema_id)) {
+        jsonResponse(409, 'Bonus schema has already exists in database');
+    }
 
     $setFields = [];
     $setTypes = '';
@@ -203,7 +245,7 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
     if ($schema_name !== null) {
         $setFields[] = "schema_name = ?";
         $setTypes .= 's';
-        $setValues[] = $schema_name;
+        $setValues[] = $mName;
     }
     if ($qty !== null) {
         $setFields[] = "qty = ?";
@@ -292,11 +334,6 @@ function deleteBonusSchema($conn, $schema, $schema_id, $company_id){
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -357,13 +394,15 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/bonus/schema.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

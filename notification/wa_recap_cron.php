@@ -1,18 +1,13 @@
 <?php
 // Sends the Rekap Harian WhatsApp of every outlet whose setting is on and whose send_time has passed today
 // (docs/backend-endpoints-revamp.md §3). Call it every ~5 minutes from the scheduler:
-//   GET /notification/wa_recap_cron.php?secret=$CRON_SECRET     (same guard as the other cron endpoints)
+//   php notification/wa_recap_cron.php   (CLI; HTTP only with CRON_HTTP_ENABLED=1 + X-Cron-Secret header)
 // last_sent_date makes it send once per day per outlet.
 require_once __DIR__ . '/wa_recap_lib.php';
 
 if (php_sapi_name() !== 'cli') {
     header('Content-Type: application/json');
-    $secret = $_ENV['CRON_SECRET'] ?? '';
-    if ($secret === '' || !hash_equals($secret, (string)($_GET['secret'] ?? ''))) {
-        http_response_code(403);
-        echo json_encode(['status_code' => 403, 'status_message' => 'Forbidden.']);
-        exit;
-    }
+    requireCronSecret(); // A1-033
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
         http_response_code(405);
         echo json_encode(['status_code' => 405, 'status_message' => 'Method not allowed. Use GET.']);

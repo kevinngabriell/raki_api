@@ -9,8 +9,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once 'lib.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 /** SELECT ... GROUP BY company: company_id => value (helper for the sums below). */
 function reportSums(mysqli $conn, string $sql, array $companies, array $extra): array {
     [$in, $types] = accessInList($companies);
@@ -34,11 +32,7 @@ try {
 
     $start = $_GET['start_date'] ?? date('Y-m-01');
     $end = $_GET['end_date'] ?? date('Y-m-d');
-    foreach ([['start_date', $start], ['end_date', $end]] as [$f, $v]) {
-        $d = DateTime::createFromFormat('Y-m-d', (string)$v);
-        if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$f harus berformat YYYY-MM-DD");
-    }
-    if ($start > $end) jsonResponse(400, 'start_date tidak boleh setelah end_date');
+    [$start, $end] = requireDateRange($start, $end, 731); // two years: the finance report is read per quarter or year
 
     $isOwner = accessIsOwner($decoded);
     $outlets = accessCompanyIds($conn, $decoded);
@@ -178,7 +172,9 @@ try {
 
     jsonResponse(200, 'Report fetched', ['columns' => $columns, 'kas' => $kas, 'royalties' => $royalties, 'klop' => $klop]);
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/finance/report.php', 'method' => 'GET',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

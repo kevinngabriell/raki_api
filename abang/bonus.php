@@ -8,11 +8,6 @@ require_once '../log.php';
 
 header("Content-Type: application/json");
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 /**
  * Split [start, end] into Mon-Sat bonus weeks whose Saturday (payout day) falls
  * within that range. Weeks are continuous and never reset on the 1st of a month -
@@ -47,7 +42,7 @@ function getBonusWeekPeriods(string $start, string $end): array {
 /**
  * Get all drivers' bonus achievement for a date range.
  */
-function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = null, array $companyCode = []) {
+function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = null, array $companyCode = [], ?string $onlyUsername = null) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $start ??= date('Y-m-d', strtotime('monday this week'));
     $end   ??= date('Y-m-d', strtotime('saturday this week'));
@@ -55,9 +50,9 @@ function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = nu
     // 1. Get all drivers for this company
     $stmtDrivers = $conn->prepare("SELECT username, first_name
                     FROM {$coreSchema}.app_user
-                    WHERE company_id = ?
-                    AND app_role_id = 'app_role6902bc0cbb991'
-                    AND account_status NOT IN ('suspended', 'disabled', 'rejected')
+                    WHERE company_id = ? AND app_id = '" . ACCOUNT_RAKI_APP_ID . "'
+                    AND app_role_id = '" . ACCESS_ROLE_ABANG . "'
+                    AND account_status NOT IN ('suspended', 'disabled', 'rejected')" . ($onlyUsername !== null ? ' AND username = ?' : '') . "
                     ORDER BY username ASC");
 
     if (!$stmtDrivers) {
@@ -73,7 +68,11 @@ function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = nu
         jsonResponse(500, 'Failed to prepare statement');
     }
 
-    $stmtDrivers->bind_param('s', $company_id);
+    if ($onlyUsername !== null) {
+        $stmtDrivers->bind_param('ss', $company_id, $onlyUsername);
+    } else {
+        $stmtDrivers->bind_param('s', $company_id);
+    }
     $stmtDrivers->execute();
     $driverResult = $stmtDrivers->get_result();
 
@@ -135,7 +134,7 @@ function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = nu
              LEFT JOIN {$schema}.menu m ON m.menu_id = td.menu_id
              LEFT JOIN {$schema}.category_menu c ON c.category_id = m.category_id
              WHERE t.company_id = ?
-             AND DATE(t.transaction_date) BETWEEN ? AND ?
+             AND t.transaction_date BETWEEN ? AND ?
              AND COALESCE(c.category_name, '') NOT REGEXP '^(topping|add-?on)$'
              GROUP BY COALESCE(t.created_for, t.created_by)");
 
@@ -254,6 +253,12 @@ try {
             $end        = $_GET['end']        ?? null;
             $company_id = $_GET['company_id'] ?? $company_id;
             requireCompanyAccess($conn, $decoded, $company_id);
+            // A range is checked and capped at 12 weeks (it ran one query per week for any range); no range = this week (A3-021).
+            if ($start !== null || $end !== null) {
+                [$start, $end] = requireDateRange($start, $end, 84);
+            }
+            // Everybody's bonus is for Owner / Mitra; an abang gets only their own row.
+            $onlyUsername = accessIsManager($decoded) ? null : (string)$decoded->username;
             $codeStmt = $conn->prepare("SELECT company_code, company_code_active FROM " . MOVIRA_CORE_SCHEMA . ".app_company WHERE company_id = ? AND app_id = ? LIMIT 1");
             $codeApp = ACCOUNT_RAKI_APP_ID;
             $codeStmt->bind_param('ss', $company_id, $codeApp);
@@ -264,7 +269,7 @@ try {
                 'code'      => $codeRow['company_code'] ?? null,
                 'is_active' => isset($codeRow['company_code_active']) && (int)$codeRow['company_code_active'] === 1,
             ];
-            getAllDriverBonus($conn, $schema, $company_id, $start, $end, $companyCode);
+            getAllDriverBonus($conn, $schema, $company_id, $start, $end, $companyCode, $onlyUsername);
             break;
 
         default:
@@ -281,14 +286,16 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/abang/bonus.php',
         'method'          => $method ?? '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

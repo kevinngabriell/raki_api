@@ -1,3 +1,6 @@
+-- LEGACY, jangan dijalankan lagi (A2-044). Sudah diterapkan di produksi lewat migrations/v1.2.0/ (versi yang idempoten).
+-- File ini memakai ALTER ... ADD COLUMN biasa, jadi gagal bila kolomnya sudah ada. Disimpan hanya sebagai riwayat.
+--
 -- Schema changes for Kasir Outlet POS v2 + self-registration approval
 -- (docs: api-requirements-auth-pos.md §1–§5). Run manually.
 --

@@ -6,92 +6,103 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function startSession($conn, $schema, $input, $token_username, $decoded) {
-    $company_id = $input['company_id'] ?? ($decoded->company_id ?? null);
+    if (!is_array($input)) {
+        jsonResponse(400, 'Invalid JSON body');
+    }
+    // The shift is opened for the caller's own outlet. A different company_id is only accepted for someone who manages that outlet
+    // (Owner, or the Mitra it belongs to): a till must not be able to open a shift in another outlet's name (A2-021).
+    $company_id = $decoded->company_id ?? null;
+    if (isset($input['company_id']) && $input['company_id'] !== $company_id) {
+        if (!is_string($input['company_id'])) {
+            jsonResponse(400, 'company_id must be a string');
+        }
+        requireCompanyAccess($conn, $decoded, $input['company_id']);
+        $company_id = $input['company_id'];
+    }
     $cash_start = $input['cash_start'] ?? null;
     $stock      = $input['stock'] ?? null;
 
     if (!$company_id) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 400,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => 'company_id is required',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(400, 'company_id is required');
     }
-
     if ($cash_start === null || $cash_start === '') {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 400,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => 'cash_start is required',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(400, 'cash_start is required');
     }
-
-    if (!is_array($stock) || count($stock) === 0) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 400,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => 'stock is required (array)',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
-        jsonResponse(400, 'stock is required (array)');
+    if (!is_array($stock) || count($stock) === 0 || count($stock) > 500) {
+        jsonResponse(400, 'stock is required (array, 1-500 items)');
     }
 
+    // cash_start: a whole, non-negative amount of rupiah.
+    if (!is_int($cash_start) && !(is_string($cash_start) && preg_match('/^\d{1,12}$/', $cash_start))) {
+        jsonResponse(400, 'cash_start must be a whole number of rupiah, 0 or more');
+    }
     $cash_start_int = (int)$cash_start;
+    if ($cash_start_int < 0 || $cash_start_int > 1000000000) {
+        jsonResponse(400, 'cash_start must be a whole number of rupiah, 0 or more');
+    }
 
+    // Stock lines: known, active menu, qty 0..99999, each menu once (a repeated menu doubled its rows and so its "sold" count).
+    $lines = [];
+    foreach ($stock as $i => $it) {
+        if (!is_array($it) || !isset($it['menu_id']) || !is_string($it['menu_id']) || $it['menu_id'] === '') {
+            jsonResponse(400, "stock[$i].menu_id is required");
+        }
+        $q = $it['qty_start'] ?? null;
+        if (!is_int($q) && !(is_string($q) && preg_match('/^\d{1,6}$/', $q))) {
+            jsonResponse(400, "stock[$i].qty_start must be a whole number, 0 or more");
+        }
+        $q = (int)$q;
+        if ($q < 0 || $q > 99999) {
+            jsonResponse(400, "stock[$i].qty_start must be a whole number, 0 or more");
+        }
+        if (isset($lines[$it['menu_id']])) {
+            jsonResponse(400, "stock[$i].menu_id is listed twice");
+        }
+        $lines[$it['menu_id']] = $q;
+    }
+    $ids = array_keys($lines);
+    $stmtM = $conn->prepare("SELECT menu_id FROM {$schema}.menu WHERE is_active = 1 AND is_archived = 0 AND menu_id IN (" . implode(',', array_fill(0, count($ids), '?')) . ")");
+    $stmtM->bind_param(str_repeat('s', count($ids)), ...$ids);
+    $stmtM->execute();
+    $known = array_column($stmtM->get_result()->fetch_all(MYSQLI_NUM), 0);
+    $stmtM->close();
+    $unknown = array_values(array_diff($ids, $known));
+    if ($unknown) {
+        jsonResponse(400, 'Menu tidak dikenal atau tidak aktif: ' . implode(', ', array_slice($unknown, 0, 5)), ['reason' => 'unknown_menu']);
+    }
+
+    // One shift per person: the check and the insert run under a per-user lock, so a double tap on "Mulai" cannot open two (A2-021).
+    $lockName = 'raki_session:' . substr(hash('sha256', $company_id . '|' . $token_username), 0, 40);
+    $gotLock = false;
+    $stmtLock = $conn->prepare('SELECT GET_LOCK(?, 5)');
+    $stmtLock->bind_param('s', $lockName);
+    $stmtLock->execute();
+    $gotLock = (int)($stmtLock->get_result()->fetch_row()[0] ?? 0) === 1;
+    $stmtLock->close();
+    if (!$gotLock) {
+        jsonResponse(409, 'Permintaan sebelumnya masih diproses, coba lagi sebentar');
+    }
+    try {
+        startSessionLocked($conn, $schema, $company_id, $token_username, $decoded, $cash_start_int, $lines);
+    } finally {
+        $stmtRel = $conn->prepare('SELECT RELEASE_LOCK(?)');
+        $stmtRel->bind_param('s', $lockName);
+        $stmtRel->execute();
+        $stmtRel->close();
+    }
+}
+
+function startSessionLocked($conn, $schema, $company_id, $token_username, $decoded, int $cash_start_int, array $lines) {
     // 1) check active session first
     $stmtCheck = $conn->prepare("SELECT session_id FROM {$schema}.work_session WHERE company_id = ? AND user_id = ? AND status = 'active' ORDER BY started_at DESC LIMIT 1");
-    if (!$stmtCheck) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
-        jsonResponse(500, 'Database query error');
-    }
     $stmtCheck->bind_param('ss', $company_id, $token_username);
     $stmtCheck->execute();
-    $rc = $stmtCheck->get_result();
-
-    if ($rc && $rc->num_rows === 1) {
-        $row = $rc->fetch_assoc();
-        $stmtCheck->close();
-
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 409,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => 'You already have an active session',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
-
+    $row = $stmtCheck->get_result()->fetch_assoc();
+    $stmtCheck->close();
+    if ($row) {
         jsonResponse(409, 'You already have an active session', ['session_id' => $row['session_id']]);
     }
-    $stmtCheck->close();
 
     // 2) begin transaction
     mysqli_begin_transaction($conn);
@@ -116,24 +127,10 @@ function startSession($conn, $schema, $input, $token_username, $decoded) {
             throw new Exception('Failed to prepare stock insert');
         }
 
-        foreach ($stock as $it) {
-            if (!is_array($it)) continue;
-
-            $menu_id = $it['menu_id'] ?? null;
-            $qty     = $it['qty_start'] ?? null;
-
-            if (!$menu_id || $qty === null || $qty === '') {
-                continue;
-            }
-
-            $qty_int = (int)$qty;
+        foreach ($lines as $menu_id => $qty_int) {
             $ssid = 'wss_' . bin2hex(random_bytes(10));
-
             $stmtStock->bind_param('sssi', $ssid, $session_id, $menu_id, $qty_int);
-            if (!$stmtStock->execute()) {
-                $stmtStock->close();
-                throw new Exception('Failed to insert stock');
-            }
+            $stmtStock->execute();
         }
         $stmtStock->close();
 
@@ -165,15 +162,17 @@ function startSession($conn, $schema, $input, $token_username, $decoded) {
 
         jsonResponse(200, 'Session started', $session);
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         mysqli_rollback($conn);
 
+        if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 500,
             'endpoint'      => '/session/start.php',
             'method'        => 'POST',
             'error_message' => $e->getMessage(),
+            'exception'     => $e,
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => $decoded->company_id ?? null,
         ]);
@@ -191,7 +190,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 switch ($method) {
     case 'POST':
-        $input = json_decode(file_get_contents('php://input'), true);
+        $input = readJsonBody();
         startSession($conn, $schema, $input, $token_username, $decoded);
         break;
     default:

@@ -8,8 +8,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -52,7 +50,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/settings/target.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

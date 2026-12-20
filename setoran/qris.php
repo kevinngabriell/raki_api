@@ -8,8 +8,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 try {
     $decoded = requireAuth();
     $conn = DB::conn();
@@ -17,8 +15,7 @@ try {
     requireManager($decoded);
     if ($_SERVER['REQUEST_METHOD'] !== 'PATCH') jsonResponse(405, 'Method Not Allowed');
 
-    $input = json_decode(file_get_contents('php://input'), true);
-    if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+    $input = readJsonBody();
     $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
     $by = $decoded->username;
 
@@ -58,12 +55,17 @@ try {
         }
         $stmt->execute();
         $stmt->close();
+        // Marking a QRIS sale "received" without a settlement row is a manual override of the only control on QRIS money: keep who did it and why (A2-028).
+        $note = isset($input['note']) && is_string($input['note']) ? trim($input['note']) : null;
+        auditLog($conn, $decoded, 'setoran.qris_flag', 'transaction', $trx, null, ['status' => $status], $note !== '' ? $note : null);
         jsonResponse(200, 'Status QRIS disimpan');
     }
 
     jsonResponse(400, 'Kirim typed_total (dengan date) atau transaction_id dengan status');
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/setoran/qris.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

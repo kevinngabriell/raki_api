@@ -11,7 +11,6 @@ require_once __DIR__ . '/account_rules.php';
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 
-const RAKI_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
 const RESET_PASSWORD_PURPOSE = 'forgot_password';
 const OTP_MAX_ATTEMPTS = ACCOUNT_RESET_OTP_MAX_ATTEMPTS;
 
@@ -45,16 +44,16 @@ function findResetAccount($conn, string $coreSchema, string $appId, string $user
     return $result->num_rows === 1 ? $result->fetch_assoc() : null;
 }
 
-function requestPasswordResetOTP($conn, $input)
+function requestPasswordResetOTP($conn, array $input)
 {
     $conn = DB::conn();
-    $appId = RAKI_APP_ID;
+    $appId = ACCOUNT_RAKI_APP_ID;
     $purpose = RESET_PASSWORD_PURPOSE;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
     // Either field, never both.
-    $username = trim($input['username'] ?? '');
-    $phone    = trim($input['phone_number'] ?? '');
+    $username = bodyString($input, 'username');
+    $phone    = bodyString($input, 'phone_number');
 
     // A1-004: each request sends a WhatsApp message; also stops username/phone enumeration at speed.
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('reset_request_ip', getUserIP()), 10, 3600));
@@ -91,73 +90,44 @@ function requestPasswordResetOTP($conn, $input)
         jsonResponse(422, 'This account has no phone number registered', ['reason' => 'no_phone']);
     }
 
-    $stmt = $conn->prepare("SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS diff_seconds
-                            FROM {$coreSchema}.otp_codes
-                            WHERE identifier = ? AND purpose = ?
-                            ORDER BY created_at DESC LIMIT 1");
-    $stmt->bind_param('ss', $identifier, $purpose);
-    $stmt->execute();
-    $rate_limit_result = $stmt->get_result();
-    $stmt->close();
-
-    if ($rate_limit_result && $rate_limit_result->num_rows === 1) {
-        $row = $rate_limit_result->fetch_assoc();
-        $diff = (int)$row['diff_seconds'];
-
-        if ($diff < ACCOUNT_RESET_RESEND_SECONDS) {
-            jsonResponse(429, 'Please wait 2–3 minutes before requesting a new OTP', [
-                'reason'   => 'too_soon',
-                'retry_in' => ACCOUNT_RESET_RESEND_SECONDS - $diff,
-            ]);
-        }
-    }
-
+    // Per-number 24 h cap (WhatsApp cost).
     $stmt = $conn->prepare("SELECT COUNT(*) AS total_requests
                             FROM {$coreSchema}.otp_codes
                             WHERE identifier = ? AND purpose = ?
                             AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)");
     $stmt->bind_param('ss', $identifier, $purpose);
     $stmt->execute();
-    $lock_check_result = $stmt->get_result();
+    $lockData = $stmt->get_result()->fetch_assoc();
     $stmt->close();
-
-    if ($lock_check_result) {
-        $lockData = $lock_check_result->fetch_assoc();
-
-        if ((int)$lockData['total_requests'] >= 10) {
-            jsonResponse(423, 'Too many password reset requests, please try again later', ['reason' => 'locked']);
-        }
+    if ((int)($lockData['total_requests'] ?? 0) >= 10) {
+        jsonResponse(423, 'Too many password reset requests, please try again later', ['reason' => 'locked']);
     }
 
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE identifier = ? AND purpose = ? AND used_at IS NULL");
-    $stmt->bind_param('ss', $identifier, $purpose);
-    $stmt->execute();
-    $stmt->close();
-
-    $otp       = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $otp_id    = uniqid('otp_');
+    $otp       = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    $otp_id    = 'otp_' . bin2hex(random_bytes(10));
     $expire_at = date('Y-m-d H:i:s', time() + ACCOUNT_RESET_OTP_TTL_SECONDS);
 
     $otpHash     = otpHash($otp);
     $channel     = 'whatsapp';
-    $ip          = $_SERVER['REMOTE_ADDR'] ?? null;
+    $ip          = getUserIP();
     $maxAttempts = OTP_MAX_ATTEMPTS;
+    $cooldown    = ACCOUNT_RESET_RESEND_SECONDS;
 
-    $stmt = $conn->prepare("INSERT INTO {$coreSchema}.otp_codes (otp_id, identity_id, identifier, channel, purpose, otp_hash, expire_at, attempt_count, max_attempts, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NOW())");
-    $stmt->bind_param('sssssssis', $otp_id, $identityId, $identifier, $channel, $purpose, $otpHash, $expire_at, $maxAttempts, $ip);
-
-    if (!$stmt->execute()) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/account/forgot_password.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create OTP',
-            'user_identifier' => $username,
-        ]);
-        jsonResponse(500, 'Failed to create OTP');
-    }
+    // Cooldown check + insert in one statement, so a burst of parallel requests cannot all pass it (A1-012).
+    $stmt = $conn->prepare("INSERT INTO {$coreSchema}.otp_codes (otp_id, identity_id, identifier, channel, purpose, otp_hash, expire_at, attempt_count, max_attempts, ip_address, created_at)
+                            SELECT ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NOW() FROM DUAL
+                            WHERE NOT EXISTS (SELECT 1 FROM {$coreSchema}.otp_codes
+                                              WHERE identifier = ? AND purpose = ? AND created_at > DATE_SUB(NOW(), INTERVAL ? SECOND))");
+    $stmt->bind_param('sssssssisssi', $otp_id, $identityId, $identifier, $channel, $purpose, $otpHash, $expire_at, $maxAttempts, $ip, $identifier, $purpose, $cooldown);
+    $stmt->execute();
+    $created = $stmt->affected_rows === 1;
     $stmt->close();
+    if (!$created) {
+        jsonResponse(429, 'Please wait 2–3 minutes before requesting a new OTP', [
+            'reason'   => 'too_soon',
+            'retry_in' => ACCOUNT_RESET_RESEND_SECONDS,
+        ]);
+    }
 
     $text = "Kode OTP Reset Password RAKI Anda: $otp\nBerlaku selama 5 menit.\nJangan bagikan kode ini kepada siapapun.";
     $sent = sendWhatsAppText($phone_number, $text);
@@ -180,6 +150,12 @@ function requestPasswordResetOTP($conn, $input)
         jsonResponse(502, 'Failed to send the OTP over WhatsApp', ['reason' => 'wa_failed']);
     }
 
+    // The new code is out; only now retire the older ones (an earlier request must not be able to cancel a code you just got, A1-012).
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE identifier = ? AND purpose = ? AND used_at IS NULL AND otp_id <> ?");
+    $stmt->bind_param('sss', $identifier, $purpose, $otp_id);
+    $stmt->execute();
+    $stmt->close();
+
     jsonResponse(200, 'OTP sent', [
         'username'       => $username,
         'masked_phone'   => accountMaskPhone($phone_number),
@@ -188,17 +164,17 @@ function requestPasswordResetOTP($conn, $input)
     ]);
 }
 
-function verifyPasswordResetOTP($conn, $input)
+function verifyPasswordResetOTP($conn, array $input)
 {
     $conn = DB::conn();
-    $appId = RAKI_APP_ID;
+    $appId = ACCOUNT_RAKI_APP_ID;
     $purpose = RESET_PASSWORD_PURPOSE;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $username = trim($input['username'] ?? '');
-    $otp      = $input['otp'] ?? null;
+    $username = bodyString($input, 'username');
+    $otp      = is_string($input['otp'] ?? null) || is_int($input['otp'] ?? null) ? (string)$input['otp'] : '';
 
-    if (!$username || !$otp) {
+    if ($username === '' || $otp === '') {
         jsonResponse(400, 'Username and OTP are required');
     }
 
@@ -208,7 +184,7 @@ function verifyPasswordResetOTP($conn, $input)
         RateLimiter::hit(RateLimiter::key('reset_verify_ip', getUserIP()), 40, 900)
     ));
 
-    $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, account_status FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
+    $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, account_status, password FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
     $stmt->bind_param('ss', $username, $appId);
     $stmt->execute();
     $user_result = $stmt->get_result();
@@ -253,19 +229,26 @@ function verifyPasswordResetOTP($conn, $input)
         jsonResponse(410, 'OTP expired', ['reason' => 'expired']);
     }
 
-    $attempts = (int)$otp_row['attempt_count'] + 1;
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET attempt_count = ? WHERE otp_id = ?");
-    $stmt->bind_param('is', $attempts, $otp_row['otp_id']);
+    // Claim the attempt atomically BEFORE comparing (A1-011): concurrent guesses cannot all slip under the limit, and the counter
+    // can no longer be overwritten with a stale value.
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET attempt_count = attempt_count + 1 WHERE otp_id = ? AND used_at IS NULL AND attempt_count < ?");
+    $stmt->bind_param('si', $otp_row['otp_id'], $maxAttempts);
     $stmt->execute();
+    $claimed = $stmt->affected_rows === 1;
     $stmt->close();
+    if (!$claimed) {
+        burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
+        jsonResponse(429, 'Too many failed OTP attempts. Please request a new OTP.', ['reason' => 'too_many_attempts']);
+    }
+    $attempts = (int)$otp_row['attempt_count'] + 1;
 
-    if (!hash_equals($otp_row['otp_hash'], otpHash((string)$otp))) {
+    if (!hash_equals($otp_row['otp_hash'], otpHash($otp))) {
         if ($attempts >= $maxAttempts) {
-            // Third wrong code: burn it, a new one must be requested.
+            // Last allowed wrong code: burn it, a new one must be requested.
             burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
             jsonResponse(429, 'Too many failed OTP attempts. Please request a new OTP.', ['reason' => 'too_many_attempts']);
         }
-        jsonResponse(400, 'Invalid OTP', ['attempts_left' => $maxAttempts - $attempts]);
+        jsonResponse(400, 'Invalid OTP', ['attempts_left' => max(0, $maxAttempts - $attempts)]);
     }
 
     burnResetOtp($conn, $coreSchema, $otp_row['otp_id']);
@@ -273,11 +256,15 @@ function verifyPasswordResetOTP($conn, $input)
     $issuedAt       = time();
     $expirationTime = $issuedAt + 10 * 60;
 
+    // Typed (aud = raki-reset, so it is useless as a session token, A1-010) and single use: `pv` fingerprints the password
+    // hash it was issued against, so the moment the password changes the token stops matching.
     $payload = [
         'iat'      => $issuedAt,
         'exp'      => $expirationTime,
+        'aud'      => AUTH_AUD_RESET,
         'purpose'  => RESET_PASSWORD_PURPOSE,
         'username' => $username,
+        'pv'       => resetPasswordFingerprint((string)$user['password']),
     ];
 
     $resetToken = JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256');
@@ -288,6 +275,12 @@ function verifyPasswordResetOTP($conn, $input)
     ]);
 }
 
+/** Short fingerprint of a password hash; changes whenever the password does. */
+function resetPasswordFingerprint(string $passwordHash): string
+{
+    return substr(hash_hmac('sha256', $passwordHash, (string)$_ENV['JWT_SECRET']), 0, 24);
+}
+
 function burnResetOtp($conn, string $coreSchema, string $otpId): void
 {
     $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE otp_id = ? LIMIT 1");
@@ -296,21 +289,21 @@ function burnResetOtp($conn, string $coreSchema, string $otpId): void
     $stmt->close();
 }
 
-function resetPassword($conn, $input)
+function resetPassword($conn, array $input)
 {
     $conn = DB::conn();
-    $appId = RAKI_APP_ID;
+    $appId = ACCOUNT_RAKI_APP_ID;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $resetToken  = $input['reset_token'] ?? null;
-    $newPassword = $input['new_password'] ?? null;
+    $resetToken  = is_string($input['reset_token'] ?? null) ? $input['reset_token'] : '';
+    $newPassword = is_string($input['new_password'] ?? null) ? $input['new_password'] : '';
 
-    if (!$resetToken || !$newPassword) {
+    if ($resetToken === '' || $newPassword === '') {
         jsonResponse(400, 'Reset token and new password are required');
     }
 
-    if (strlen($newPassword) < ACCOUNT_RESET_MIN_PASSWORD_LENGTH) {
-        jsonResponse(400, 'Password must be at least ' . ACCOUNT_RESET_MIN_PASSWORD_LENGTH . ' characters', ['reason' => 'too_short']);
+    if (($policy = authPasswordPolicyError($newPassword)) !== null) {
+        jsonResponse(400, $policy, ['reason' => strlen($newPassword) < AUTH_PASSWORD_MIN_BYTES ? 'too_short' : 'too_long']);
     }
 
     if (accountIsBlockedPassword($newPassword)) {
@@ -330,7 +323,8 @@ function resetPassword($conn, $input)
         jsonResponse(401, 'Invalid or expired reset token');
     }
 
-    if (($decoded->purpose ?? null) !== RESET_PASSWORD_PURPOSE || empty($decoded->username)) {
+    if (($decoded->purpose ?? null) !== RESET_PASSWORD_PURPOSE || ($decoded->aud ?? null) !== AUTH_AUD_RESET
+        || empty($decoded->username) || !is_string($decoded->username)) {
         jsonResponse(401, 'Invalid reset token');
     }
 
@@ -339,86 +333,53 @@ function resetPassword($conn, $input)
     $stmt = $conn->prepare("SELECT password, account_status FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
     $stmt->bind_param('ss', $username, $appId);
     $stmt->execute();
-    $current_result = $stmt->get_result();
+    $current = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
-    if (!$current_result || $current_result->num_rows !== 1) {
+    // The token is bound to the password it was issued against: used once, or the password changed some other way = dead.
+    if (!$current || !hash_equals(resetPasswordFingerprint((string)$current['password']), (string)($decoded->pv ?? ''))) {
         jsonResponse(401, 'Invalid reset token');
     }
-    $current = $current_result->fetch_assoc();
 
     $blockReason = accountResetBlockReason($current['account_status'] ?? null);
     if ($blockReason !== null) {
         jsonResponse(403, 'Akun ini tidak bisa mengatur ulang password.', ['reason' => $blockReason]);
     }
 
-    $escapedPassword = mysqli_real_escape_string($conn, $newPassword);
-
-    if (password_verify($escapedPassword, (string)$current['password'])) {
+    if (authPasswordCheck($conn, $newPassword, (string)$current['password']) !== 'fail') {
         jsonResponse(409, 'Password baru tidak boleh sama dengan password lama.', ['reason' => 'same_as_old']);
     }
 
-    $hashedPassword = password_hash($escapedPassword, PASSWORD_DEFAULT);
+    $hashedPassword = authPasswordHash($newPassword);
 
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET password = ? WHERE username = ? AND app_id = ?");
-    $stmt->bind_param('sss', $hashedPassword, $username, $appId);
-
-    if (!$stmt->execute()) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/account/forgot_password.php',
-            'method'        => 'PATCH',
-            'error_message' => 'Failed to reset password',
-            'user_identifier' => $username,
-        ]);
-        jsonResponse(500, 'Failed to reset password');
-    }
+    // Compare-and-set on the old hash: two parallel requests with the same token cannot both win.
+    $oldHash = (string)$current['password'];
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET password = ? WHERE username = ? AND app_id = ? AND password = ?");
+    $stmt->bind_param('ssss', $hashedPassword, $username, $appId, $oldHash);
+    $stmt->execute();
+    $changed = $stmt->affected_rows === 1;
     $stmt->close();
+    if (!$changed) {
+        jsonResponse(401, 'Invalid reset token');
+    }
 
     // A1-005: every token issued before this moment (a stolen phone, an old tablet) stops working now.
     authRevokeSessions($conn, $username);
+    auditLog($conn, ['username' => $username], 'password.reset', 'user', $username, null, null, 'via WhatsApp OTP');
 
     jsonResponse(200, 'Password has been reset, please log in with your new password');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+switch ($_SERVER['REQUEST_METHOD']) {
+    case 'POST':
+        requestPasswordResetOTP(DB::conn(), readJsonBody());
+        break;
+    case 'PUT':
+        verifyPasswordResetOTP(DB::conn(), readJsonBody());
+        break;
+    case 'PATCH':
+        resetPassword(DB::conn(), readJsonBody());
+        break;
+    default:
+        jsonResponse(405, 'Method Not Allowed');
 }
-
-try {
-    $method = $_SERVER['REQUEST_METHOD'];
-
-    switch ($method) {
-        case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
-            requestPasswordResetOTP(DB::conn(), $input);
-            break;
-        case 'PUT':
-            $input = json_decode(file_get_contents('php://input'), true);
-            verifyPasswordResetOTP(DB::conn(), $input);
-            break;
-        case 'PATCH':
-            $input = json_decode(file_get_contents('php://input'), true);
-            resetPassword(DB::conn(), $input);
-            break;
-        default:
-            jsonResponse(405, 'Method Not Allowed');
-            break;
-    }
-} catch (Exception $e) {
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/forgot_password.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
-}
-
-?>

@@ -25,13 +25,7 @@ $hour = (int) $now->format('G'); // 0-23
 if ($isHttp) {
     header('Content-Type: application/json');
 
-    $cronSecret = $_ENV['CRON_SECRET'] ?? '';
-    $provided   = (string)($_GET['secret'] ?? '');
-    if ($cronSecret === '' || !hash_equals($cronSecret, $provided)) {
-        http_response_code(403);
-        echo json_encode(['status_code' => 403, 'status_message' => 'Forbidden.']);
-        exit;
-    }
+    requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
         http_response_code(405);
@@ -42,7 +36,7 @@ if ($isHttp) {
         exit;
     }
 
-    $isDebug = isset($_GET['debug']) && $_GET['debug'] == '1';
+    $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
 
     if (!$isDebug && $hour !== 23) {
         http_response_code(403);
@@ -61,7 +55,7 @@ if ($isCli) {
 
 // --- Main logic ---
 $conn   = DB::conn();
-$appId  = '06660e87-37e7-491b-92c3-c772130eb57c';
+$appId  = ACCOUNT_RAKI_APP_ID;
 $schema = DB_SCHEMA;
 $today  = $now->format('Y-m-d');
 
@@ -154,11 +148,11 @@ foreach ($targets as $target) {
             SUM(t.total_amount)      AS total_amount
         FROM {$schema}.transaction t
         WHERE t.company_id = ?
-          AND DATE(t.transaction_date) = ?
+          AND t.transaction_date = ?
           AND EXISTS (
               SELECT 1 FROM {$schema}.transaction_detail td
               WHERE td.transaction_id = t.transaction_id
-                AND td.menu_id <> 'menu69112f46968b3'
+                AND " . businessNonCupSql("td.menu_id") . "
           )
         GROUP BY t.created_by
         ORDER BY t.created_by
@@ -213,7 +207,7 @@ foreach ($targets as $target) {
     $lines[] = "";
 
     if (!empty($companyName)) {
-        $lines[] = "Berikut rekap transaksi harian untuk outlet *{$companyName}*.";
+        $lines[] = "Berikut rekap transaksi harian untuk outlet *" . waText($companyName) . "*.";
         $lines[] = "";
     }
 
@@ -227,7 +221,7 @@ foreach ($targets as $target) {
     $lines[] = "Terima kasih dan semangat selalu! ☕😊";
 
     $text     = implode("\n", $lines);
-    $waResult = sendWhatsAppText($picContact, $text);
+    $waResult = sendWhatsAppText(waChatId($picContact), $text);
     $success  = $waResult['success'] ?? false;
 
     if ($success) {

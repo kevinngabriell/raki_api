@@ -15,22 +15,18 @@ require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 require_once '../sso/MoviraSso.php';
 
-function sso_login($conn, $input){
+function sso_login($conn, array $input){
     $conn = DB::conn();
 
-    $assertion = trim((string)($input['assertion'] ?? ''));
+    $assertion = bodyString($input, 'assertion');
     if ($assertion === '') {
         jsonResponse(422, 'assertion is required');
     }
 
-    // RAKI's app_id — same literal as account/login.php.
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
     try {
         $claims = movira_sso_verify($assertion, ACCOUNT_RAKI_APP_ID);
-        if (!empty($claims['sub']) && is_string($claims['sub'])) {
-            RequestLogger::setActor(['username' => $claims['sub'], 'company_id' => null]);
-        }
         movira_sso_consume_jti($conn, $coreSchema, $claims);
         $row    = movira_sso_load_user($conn, $coreSchema, $claims);
     } catch (MoviraSsoException $e) {
@@ -51,13 +47,15 @@ function sso_login($conn, $input){
         jsonResponse($e->httpStatus(), $e->getMessage());
     }
 
-    // Same gate as login.php (movira_sso_load_user already requires account_status = 'verified').
+    // Same gate as login.php (the allowlist in accountStatusBlockMessage() and movira_sso_load_user() agree: only 'verified').
+    // Note: the assertion's jti is consumed before the user is loaded, so an assertion burns even when the account is then
+    // refused. That is the safe order (a replay can never win); a user simply asks Movira Core for a new assertion.
     $blockedMessage = accountStatusBlockMessage($row['account_status'] ?? null, !empty($row['company_id']));
     if ($blockedMessage !== null) {
         jsonResponse(403, $blockedMessage);
     }
 
-    [$jwt, $payload] = authIssueToken($row['username'], $row['company_id'], $row['app_role_id']);
+    [$jwt, $payload] = authIssueToken($row['username'], $row['company_id'], $row['app_role_id'], null, $row['user_id']);
     $expirationTime = $payload['exp'];
 
     RequestLogger::setActor([
@@ -72,28 +70,7 @@ function sso_login($conn, $input){
     ], null, 200, 'Login successful');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    jsonResponse(405, 'Method Not Allowed');
 }
-
-try {
-    $method = $_SERVER['REQUEST_METHOD'];
-    $conn = DB::conn();
-
-    switch($method){
-        case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
-            sso_login($conn, $input);
-            break;
-        default:
-            jsonResponse(405, 'Method Not Allowed');
-            break;
-    }
-
-} catch (Exception $e){
-    error_log('[sso] unexpected error: ' . $e->getMessage());
-    jsonResponse(500, 'Internal Server Error');
-}
-
-?>
+sso_login(DB::conn(), readJsonBody());

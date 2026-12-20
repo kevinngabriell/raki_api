@@ -11,6 +11,7 @@ function getCatalog($conn, $schema, $company_id, $params) {
 
     $page   = isset($params['page'])  ? max(1, (int)$params['page'])  : 1;
     $limit  = pageLimit($params['limit'] ?? null);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
 
     $searchSql = '';
@@ -18,7 +19,7 @@ function getCatalog($conn, $schema, $company_id, $params) {
     $bindVals  = [$company_id, $today, $today];
 
     if (!empty($params['search'])) {
-        $kw = '%' . $params['search'] . '%';
+        $kw = likePattern((string)$params['search']);
         $searchSql = " AND (reward_name LIKE ? OR description LIKE ?)";
         $types .= 'ss';
         $bindVals[] = $kw;
@@ -56,12 +57,7 @@ function getCatalog($conn, $schema, $company_id, $params) {
 
     jsonResponse(200, 'Reward catalog', [
         'data' => $data,
-        'pagination' => [
-            'current_page' => $page,
-            'limit'        => $limit,
-            'total_data'   => $total_data,
-            'total_page'   => (int)ceil($total_data / $limit),
-        ],
+        'pagination' => paginationMeta((int)$total_data, (int)$page, (int)$limit),
     ]);
 }
 
@@ -106,7 +102,7 @@ function createCatalog($conn, $schema, $input, $username, $company_id) {
     if ($point_cost <= 0) jsonResponse(400, 'point_cost must be greater than 0');
     if (!in_array($is_active, [0, 1])) jsonResponse(400, 'is_active must be 0 or 1');
 
-    $reward_id = 'reward' . uniqid();
+    $reward_id = 'reward' . bin2hex(random_bytes(8));
     $now       = getCurrentDateTimeJakarta();
 
     $stmt = $conn->prepare(
@@ -272,11 +268,6 @@ function deleteCatalog($conn, $schema, $reward_id, $company_id) {
     jsonResponse(200, 'Reward deleted successfully');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 $conn    = DB::conn();
 $schema  = DB_SCHEMA;
@@ -323,13 +314,15 @@ try {
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/reward/catalog.php',
         'method'          => $method,
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

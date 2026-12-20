@@ -94,7 +94,7 @@ function financeMaterialize(mysqli $conn, string $schema, array $companies, stri
         $from = max($fromPeriod, $r['start_period']);
         $until = $r['end_period'] !== null ? min($untilPeriod, $r['end_period']) : $untilPeriod;
         for ($p = $from; $p <= $until; $p = (new DateTime($p . '-01'))->modify('+1 month')->format('Y-m')) {
-            $id = 'exp' . uniqid();
+            $id = 'exp' . bin2hex(random_bytes(8));
             $date = financeRecurringDate($p, (int)$r['day_of_month']);
             $ins->bind_param('sssisssssss', $id, $r['company_id'], $r['category'], $r['amount'], $date, $r['note'], $r['recurring_id'], $p, $r['created_by'], $r['recurring_id'], $p);
             $ins->execute();

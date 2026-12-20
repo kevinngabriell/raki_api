@@ -6,59 +6,71 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
+// Public (no login): what the abang on the road still have. It is read by a page anybody can open, so it gives out the least it can:
+// a first name only (no phone digits), an opaque id instead of the session id, and a 15-second cache so a crowd of visitors does not
+// run the heavy query once each (A3-009).
+const PUBLIC_STOCK_CACHE_SECONDS = 15;
+
 function checkActiveDriverStocks($conn, $schema, $company_id){
     $coreSchema = MOVIRA_CORE_SCHEMA;
-    // company_id is optional for public endpoint; if provided, we filter.
-    $whereCompany = '';
-    if ($company_id !== null && $company_id !== '') {
-        $company_id_esc = mysqli_real_escape_string($conn, $company_id);
-        $whereCompany = " AND ws.company_id = '$company_id_esc' ";
+    $company_id = ($company_id !== null && $company_id !== '' && is_string($company_id)) ? $company_id : null;
+
+    $cacheDir = dirname(__DIR__) . '/storage/cache';
+    $cacheFile = $cacheDir . '/active-driver-stocks-' . sha1((string)$company_id) . '.json';
+    if (is_file($cacheFile) && time() - filemtime($cacheFile) < PUBLIC_STOCK_CACHE_SECONDS) {
+        $cached = json_decode((string)file_get_contents($cacheFile), true);
+        if (is_array($cached)) {
+            jsonResponse(200, 'Active drivers + stock found', $cached);
+        }
     }
 
-    $q = "SELECT ws.session_id, MAX(ws.started_at) AS started_at, COALESCE(MAX(au.username), MAX(ws.user_id)) AS username, m.menu_id, MAX(m.menu_name) AS menu_name, MAX(cm.category_name) AS category_name, MAX(m.thumb_url) AS thumb_url, MAX(wss.qty_start) AS qty_start, COALESCE(SUM(td.quantity), 0) AS qty_sold FROM {$schema}.work_session ws LEFT JOIN {$coreSchema}.app_user au ON au.username = ws.user_id OR au.phone_number = ws.user_id OR au.user_id = ws.user_id JOIN {$schema}.work_session_stock wss ON wss.session_id = ws.session_id JOIN {$schema}.menu m ON m.menu_id = wss.menu_id LEFT JOIN {$schema}.category_menu cm ON cm.category_id = m.category_id LEFT JOIN {$schema}.`transaction` t ON t.session_id = ws.session_id LEFT JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id AND td.menu_id = m.menu_id WHERE ws.status = 'active' $whereCompany GROUP BY ws.session_id, m.menu_id ORDER BY ws.started_at ASC, m.menu_name ASC";
-
-    $r = mysqli_query($conn, $q);
-    if (!$r) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/public/active-driver-stocks.php',
-            'method'        => '',
-            'error_message' => mysqli_error($conn),
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
-        jsonResponse(500, 'Database error');
+    $sql = "SELECT ws.session_id, ws.user_id, ws.started_at, m.menu_id, m.menu_name, cm.category_name, m.thumb_url, wss.qty_start,
+                   (SELECT COALESCE(SUM(td.quantity), 0) FROM {$schema}.`transaction` t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
+                     WHERE t.session_id = ws.session_id AND td.menu_id = m.menu_id) AS qty_sold
+            FROM {$schema}.work_session ws
+            JOIN {$schema}.work_session_stock wss ON wss.session_id = ws.session_id
+            JOIN {$schema}.menu m ON m.menu_id = wss.menu_id
+            LEFT JOIN {$schema}.category_menu cm ON cm.category_id = m.category_id
+            WHERE ws.status = 'active'" . ($company_id !== null ? ' AND ws.company_id = ?' : '') . "
+            ORDER BY ws.started_at ASC, ws.session_id, m.menu_name ASC";
+    $stmt = $conn->prepare($sql);
+    if ($company_id !== null) {
+        $stmt->bind_param('s', $company_id);
     }
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
 
-    // Mask helper for public display (username is phone number)
-    $maskPhone = function($username) {
-        $u = (string)$username;
-        if (strlen($u) <= 6) return $u;
-        $start = substr($u, 0, 4);
-        $end   = substr($u, -3);
-        return $start . '****' . $end;
-    };
+    // First names, resolved once for all the sessions (work_session.user_id holds the username, older rows may hold the user id).
+    $names = [];
+    $ids = array_values(array_unique(array_column($rows, 'user_id')));
+    if ($ids) {
+        $in = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $conn->prepare("SELECT username, user_id, first_name FROM {$coreSchema}.app_user WHERE app_id = ? AND (username IN ($in) OR user_id IN ($in))");
+        $params = array_merge([ACCOUNT_RAKI_APP_ID], $ids, $ids);
+        $stmt->bind_param(str_repeat('s', count($params)), ...$params);
+        $stmt->execute();
+        foreach ($stmt->get_result() as $u) {
+            $first = trim(explode(' ', trim((string)$u['first_name']))[0] ?? '');
+            $names[$u['username']] = $names[$u['user_id']] = $first;
+        }
+        $stmt->close();
+    }
 
     $sessions = [];
-
-    while ($row = mysqli_fetch_assoc($r)) {
+    foreach ($rows as $row) {
         $sid = $row['session_id'];
-
         if (!isset($sessions[$sid])) {
+            $first = $names[$row['user_id']] ?? '';
             $sessions[$sid] = [
-                'session_id' => $sid,
+                // Opaque: enough to tell two sessions apart, useless for anything else.
+                'session_id' => substr(hash('sha256', $sid), 0, 12),
                 'started_at' => $row['started_at'],
-                'driver_display' => 'Abang ' . $maskPhone($row['username']),
-                'menus' => []
+                'driver_display' => 'Abang' . ($first !== '' && !preg_match('/\d{5,}/', $first) ? ' ' . $first : ''),
+                'menus' => [],
             ];
         }
-
-        $qtyStart = (int)$row['qty_start'];
-        $qtySold  = (int)$row['qty_sold'];
-        $qtyLeft  = $qtyStart - $qtySold;
-        if ($qtyLeft < 0) $qtyLeft = 0;
-
+        $qtyLeft = max(0, (int)$row['qty_start'] - (int)$row['qty_sold']);
         $sessions[$sid]['menus'][] = [
             'menu_id' => $row['menu_id'],
             'menu_name' => $row['menu_name'],
@@ -67,13 +79,12 @@ function checkActiveDriverStocks($conn, $schema, $company_id){
             'qty_left' => $qtyLeft,
         ];
     }
+    $out = array_values($sessions);
 
-    jsonResponse(200, 'Active drivers + stock found', array_values($sessions));
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+    if (is_dir($cacheDir) || @mkdir($cacheDir, 0775, true)) {
+        @file_put_contents($cacheFile, json_encode($out), LOCK_EX);
+    }
+    jsonResponse(200, 'Active drivers + stock found', $out);
 }
 
 try {
@@ -83,6 +94,8 @@ try {
 
     switch($method){
         case 'GET':
+            // No login, so a limit per IP (the cache above already absorbs most of the load).
+            RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('public_stock_ip', getUserIP()), 120, 60));
             $company_id = $_GET['company_id'] ?? null;
             checkActiveDriverStocks($conn, $schema, $company_id);
             break;
@@ -90,16 +103,15 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 
-} catch (Exception $e){
-    $conn = DB::conn();
-    logApiError($conn, [
+} catch (Throwable $e){
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
+    logApiError($conn ?? null, [
         'error_level'   => 'error',
-        'http_status'   => 400,
+        'http_status'   => 500,
         'endpoint'      => '/public/active-driver-stocks.php',
         'method'        => '',
         'error_message' => $e->getMessage(),
-        'user_identifier' => $username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
+        'exception'     => $e,
     ]);
     jsonResponse(500, 'Internal Server Error');
 }

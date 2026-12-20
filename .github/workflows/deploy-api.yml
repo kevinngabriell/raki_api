@@ -7,6 +7,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-raki-api-production
   cancel-in-progress: false
@@ -31,18 +34,33 @@ jobs:
             --exclude=".github" \
             --exclude=".env" \
             --exclude="storage/" \
+            --exclude=".claude/" --exclude=".opencode/" --exclude=".history/" --exclude=".DS_Store" \
+            --exclude="docs/" --exclude="*.md" \
             ./ "$APP_DIR"/
+
+      # Sintaks semua file PHP di repo (selain vendor): satu typo tidak boleh sampai ke produksi (A1-029).
+      - name: Lint PHP
+        run: |
+          cd "$APP_DIR"
+          fail=0
+          while IFS= read -r f; do php -l "$f" >/dev/null || { echo "SYNTAX ERROR: $f"; fail=1; }; done < <(find . -name '*.php' -not -path './vendor/*')
+          test "$fail" = "0"
 
       # Tes PHP tanpa DB/jaringan (router, object storage, aturan akun, ...). Gagal = deploy berhenti sebelum restart.
       - name: Run PHP tests
         run: |
           cd "$APP_DIR"
-          for t in core/tests/object_storage_test.php core/tests/router_test.php core/tests/auth_test.php \
-                   account/tests/account_rules_test.php finance/tests/lib_test.php notification/tests/wa_recap_test.php \
-                   pos/tests/history_test.php promo/tests/engine_test.php setoran/tests/lib_test.php voucher/tests/engine_test.php; do
+          # Every *_test.php outside vendor/ (a new test is picked up without editing this list, A3-041).
+          for t in $(find . -name '*_test.php' -not -path './vendor/*' | sort); do
             echo "== $t"
             php "$t"
           done
+
+      # Informasi saja (tidak menggagalkan deploy): endpoint yang belum ada di docs/API_DOCUMENTATION.md. Pakai --strict kalau sudah bersih.
+      - name: Check endpoint docs
+        run: |
+          cd "$APP_DIR"
+          php scripts/check_docs.php || true
 
       # Jalur 1 (aktif sekarang kalau nginx masih proxy ke 127.0.0.1:8082): PHP built-in server lewat PM2, tapi dengan 8 worker
       # (A1-007: tanpa PHP_CLI_SERVER_WORKERS server hanya melayani satu request sekali waktu).

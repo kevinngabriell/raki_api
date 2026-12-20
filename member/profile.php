@@ -55,13 +55,8 @@ function getMemberProfile($conn, $username) {
         'email'                  => $user['email'] ?? '',
         'language'               => $user['language'] ?? '',
         'profile_completion_pct' => calcProfileCompletion($user),
-        'support_wa_number'      => $_ENV['SUPPORT_WA_NUMBER'] ?? '6285121951466',
+        'support_wa_number'      => preg_replace('/\D+/', '', (string)($_ENV['SUPPORT_WA_NUMBER'] ?? '')), // from .env; no number is kept in code (A2-041)
     ]);
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
 }
 
 try {
@@ -88,15 +83,17 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/member/profile.php',
         'method'          => '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

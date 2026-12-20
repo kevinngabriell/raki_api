@@ -28,9 +28,10 @@ function accountFindCompanyByCode($conn, string $appId, string $code) {
 // Returns the new company_id.
 function registerCreateOutletCompany($conn, string $appId, string $outletName): string {
     $coreSchema = MOVIRA_CORE_SCHEMA;
-    $customerId = 'cust' . uniqid();
+    // Random ids: uniqid() is time based, guessable and can collide between two processes (A1-025).
+    $customerId = 'cust' . bin2hex(random_bytes(10));
     $customerCode = 'V1-' . strtoupper(substr($customerId, -6));
-    $companyId = 'comp' . uniqid();
+    $companyId = 'comp' . bin2hex(random_bytes(10));
     $status = 'pending';
 
     $stmtCustomer = $conn->prepare("INSERT INTO {$coreSchema}.customer (customer_id, customer_code, customer_name, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, 'Dibuat otomatis dari pendaftaran mitra', NOW(), NOW())");
@@ -49,7 +50,7 @@ function registerCreateOutletCompany($conn, string $appId, string $outletName): 
 // any app_role_id the client sends is ignored (this endpoint is public, so trusting
 // it would let anyone create an Owner). An Owner grants the role through
 // account/pending.php, and login.php refuses pending/rejected accounts until then.
-function register($conn, $input){
+function register($conn, array $input){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $conn = DB::conn();
 
@@ -64,7 +65,7 @@ function register($conn, $input){
             'endpoint'      => '/account/register.php',
             'method'        => 'POST',
             'error_message' => $validated['error'],
-            'user_identifier' => is_array($input) ? ($input['username'] ?? null) : null,
+            'user_identifier' => is_string($input['username'] ?? null) ? $input['username'] : null,
             'company_id'      => null,
         ]);
         jsonResponse(400, $validated['error']);
@@ -72,73 +73,93 @@ function register($conn, $input){
     $data = $validated['data'];
     $username = $data['username'];
 
+    // The uniqueness checks below are SELECT-then-INSERT. Username has a UNIQUE index (caught as error 1062 further down), but the
+    // phone number has none (the table is shared with the sibling apps), so two parallel sign-ups could both pass. A named
+    // lock per phone number makes check + insert one critical section across all PHP processes (A1-025).
+    $variants = accountPhoneVariants($data['phone_number']);
+    $appId = $data['app_id'];
+    $lockName = 'raki_register:' . $data['phone_number'];
+    $stmtLock = $conn->prepare('SELECT GET_LOCK(?, 5)');
+    $stmtLock->bind_param('s', $lockName);
+    $stmtLock->execute();
+    $gotLock = (int)($stmtLock->get_result()->fetch_row()[0] ?? 0) === 1;
+    $stmtLock->close();
+    if (!$gotLock) {
+        jsonResponse(409, 'Pendaftaran dengan nomor ini sedang diproses. Coba lagi sebentar.');
+    }
+    try {
+        registerCreateAccount($conn, $data, $variants, $appId);
+    } finally {
+        $stmtUnlock = $conn->prepare('SELECT RELEASE_LOCK(?)');
+        $stmtUnlock->bind_param('s', $lockName);
+        $stmtUnlock->execute();
+        $stmtUnlock->close();
+    }
+}
+
+function registerCreateAccount($conn, array $data, array $variants, string $appId): never {
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    $username = $data['username'];
+
     // Usernames stay unique across every app: other endpoints (profile.php, forgot_password.php)
     // look users up by username alone.
     $stmtUser = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? LIMIT 1");
     $stmtUser->bind_param('s', $username);
     $stmtUser->execute();
-    if ($stmtUser->get_result()->num_rows > 0) {
+    $usernameTaken = $stmtUser->get_result()->num_rows > 0;
+    $stmtUser->close();
+    if ($usernameTaken) {
         jsonResponse(409, 'Username sudah dipakai');
     }
 
     // Phone numbers stay unique within RAKI: account/otp.php finds the user by phone_number,
-    // and with two matches it would auto-create yet another account instead of logging in.
-    $variants = accountPhoneVariants($data['phone_number']);
-    $appId = $data['app_id'];
+    // and with two matches the login would be ambiguous.
     $stmtPhone = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE app_id = ? AND phone_number IN (?, ?, ?) LIMIT 1");
     $stmtPhone->bind_param('ssss', $appId, $variants[0], $variants[1], $variants[2]);
     $stmtPhone->execute();
-    if ($stmtPhone->get_result()->num_rows > 0) {
+    $phoneTaken = $stmtPhone->get_result()->num_rows > 0;
+    $stmtPhone->close();
+    if ($phoneTaken) {
         jsonResponse(409, 'Nomor HP sudah terdaftar');
     }
 
     // Driver (Abang): the company code picks the outlet. The account keeps that company while it
     // is pending, so the outlet's owner can approve it. Mitra/Franchise has no company yet.
+    // Unknown and switched-off codes answer the same, so the message cannot be used to find which codes exist (A1-013).
     $companyId = null;
     if ($data['account_type'] === ACCOUNT_TYPE_ABANG) {
         $companyId = accountFindCompanyByCode($conn, $appId, $data['company_code']);
-        if ($companyId === null) {
-            jsonResponse(400, 'Kode perusahaan tidak ditemukan. Cek lagi kode dari owner outlet kamu.');
-        }
-        if ($companyId === false) {
-            jsonResponse(400, 'Kode perusahaan ini sudah tidak aktif. Minta kode terbaru ke owner outlet kamu.');
+        if ($companyId === null || $companyId === false) {
+            jsonResponse(400, 'Kode perusahaan tidak valid atau sudah tidak aktif. Minta kode terbaru ke owner outlet kamu.');
         }
     }
 
-    // login.php escapes the password before password_verify(), so it has to be hashed the same way.
-    $hashedPassword = password_hash(mysqli_real_escape_string($conn, $data['password']), PASSWORD_DEFAULT);
-    $userID = "user" . uniqid();
+    // Raw password, hashed as typed (A1-014). Old accounts keep working: login.php upgrades their hash on the next sign-in.
+    $hashedPassword = authPasswordHash($data['password']);
+    $userID = 'user' . bin2hex(random_bytes(10));
     $status = ACCOUNT_STATUS_PENDING;
 
-    // The outlet and the account are saved together: if the account insert fails, the outlet is rolled back too.
+    // The outlet and the account are saved together: any failure below rolls both back.
     $conn->begin_transaction();
-    $pendingCompanyId = null;
-    if ($data['account_type'] === ACCOUNT_TYPE_MITRA) {
-        $pendingCompanyId = registerCreateOutletCompany($conn, $appId, $data['business_name']);
-    }
-
-    $stmtInsert = $conn->prepare("INSERT INTO {$coreSchema}.app_user (user_id, username, password, app_id, app_role_id, company_id, pending_company_id, first_name, phone_number, email, account_status, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NOW())");
-    $stmtInsert->bind_param('ssssssssss', $userID, $username, $hashedPassword, $appId, $companyId, $pendingCompanyId, $data['full_name'], $data['phone_number'], $data['email'], $status);
-
     try {
-        $inserted = $stmtInsert->execute();
-        $errno = $inserted ? 0 : $stmtInsert->errno;
-        $error = $inserted ? '' : $stmtInsert->error;
-    } catch (mysqli_sql_exception $e) {
-        $inserted = false;
-        $errno = $e->getCode();
-        $error = $e->getMessage();
-    }
+        $pendingCompanyId = null;
+        if ($data['account_type'] === ACCOUNT_TYPE_MITRA) {
+            $pendingCompanyId = registerCreateOutletCompany($conn, $appId, $data['business_name']);
+        }
 
-    if (!$inserted) {
+        $stmtInsert = $conn->prepare("INSERT INTO {$coreSchema}.app_user (user_id, username, password, app_id, app_role_id, company_id, pending_company_id, first_name, phone_number, email, account_status, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NOW())");
+        $stmtInsert->bind_param('ssssssssss', $userID, $username, $hashedPassword, $appId, $companyId, $pendingCompanyId, $data['full_name'], $data['phone_number'], $data['email'], $status);
+        $stmtInsert->execute();
+        $stmtInsert->close();
+        $conn->commit();
+    } catch (Throwable $e) {
         $conn->rollback();
         // Lost a race with a concurrent sign-up for the same username.
-        if ($errno === 1062) {
+        if ($e instanceof mysqli_sql_exception && $e->getCode() === 1062) {
             jsonResponse(409, 'Username sudah dipakai');
         }
-        throw new Exception('Failed to create user: ' . $error);
+        throw $e;
     }
-    $conn->commit();
 
     $message = $data['account_type'] === ACCOUNT_TYPE_ABANG
         ? 'Pendaftaran berhasil. Akun kamu menunggu persetujuan owner outlet.'
@@ -150,38 +171,7 @@ function register($conn, $input){
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    jsonResponse(405, 'Method Not Allowed');
 }
-
-try {
-    $method = $_SERVER['REQUEST_METHOD'];
-    $conn = DB::conn();
-
-    switch($method){
-        case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
-            register($conn, $input);
-            break;
-        default:
-            jsonResponse(405, 'Method Not Allowed');
-            break;
-    }
-
-} catch (Exception $e){
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/register.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
-}
-
-
-?>
+register(DB::conn(), readJsonBody());

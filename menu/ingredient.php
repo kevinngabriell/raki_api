@@ -6,11 +6,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function createIngredient($conn, $schema, $input, $username, $company_id) {
     $ingredient_name = $input['ingredient_name'] ?? null;
     $ingredient_category = $input['ingredient_category'] ?? null;
@@ -36,7 +31,7 @@ function createIngredient($conn, $schema, $input, $username, $company_id) {
         jsonResponse(400, 'ingredient_name, ingredient_category, uom, company_id, price are required');
     }
 
-    if (!is_numeric($price)) {
+    if (!is_numeric($price) || (float)$price < 0) {
         logApiError($conn, [
             'error_level'   => 'error',
             'http_status'   => 400,
@@ -46,11 +41,13 @@ function createIngredient($conn, $schema, $input, $username, $company_id) {
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'price must be numeric');
+        jsonResponse(400, 'price must be a non-negative number');
     }
 
     $price_val = (float)$price;
-    $is_active_val = $is_active ? 1 : 0;
+    // A new bahan is active unless the client says otherwise: it used to be saved inactive when is_active was left out, and then
+    // could not be ordered (A3-037).
+    $is_active_val = $is_active === null ? 1 : ($is_active ? 1 : 0);
 
     $stmt = $conn->prepare("SELECT ingredient_id FROM {$schema}.ingredient WHERE ingredient_name = ? AND company_id = ?");
     if (!$stmt) {
@@ -147,7 +144,7 @@ function createIngredient($conn, $schema, $input, $username, $company_id) {
 
     $stmt->close();
 
-    $ingredientsID = "ingredients" . uniqid();
+    $ingredientsID = "ingredients" . bin2hex(random_bytes(8));
     $now = getCurrentDateTimeJakarta();
 
     $stmt = $conn->prepare("INSERT INTO {$schema}.ingredient (ingredient_id, ingredient_name, ingredient_category, uom, sku, company_id, is_active, created_at, created_by, price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -187,6 +184,7 @@ function createIngredient($conn, $schema, $input, $username, $company_id) {
 function getAllIngredient($conn, $schema, $params, $page = 1, $limit = 10, $activeOnly = '') {
     $page = (int)$page;
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $search = '%' . ($params ?? '') . '%';
 
@@ -439,15 +437,17 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/menu/ingredient.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $token_username ?? null,
         'company_id'      => $token_company_id ?? null,
     ]);

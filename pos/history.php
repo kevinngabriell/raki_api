@@ -22,13 +22,13 @@ function getPosHistory($conn, $schema, $params, $decoded){
 
     $page  = max(1, (int)($params['page'] ?? 1));
     $limit = pageLimit($params['limit'] ?? null);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
 
     $where = ['t.company_id = ?'];
     $args  = [$company_id];
 
-    $roleName = accountRoleName($conn, $decoded->role ?? null);
-    if (accountIsManagerRole($roleName)) {
+    if (accessIsManager($decoded)) {
         requireCompanyAccess($conn, $decoded, $company_id);
         $cashier = trim((string)($params['username'] ?? ''));
         if ($cashier !== '') {
@@ -141,12 +141,20 @@ function getPosHistory($conn, $schema, $params, $decoded){
         }
         $matchedByDay = [];
         $doneDays = [];
-        foreach (array_unique(array_column($pageRows, 'transaction_date')) as $day) {
+        $days = array_values(array_unique(array_column($pageRows, 'transaction_date')));
+        foreach ($days as $day) {
             $matchedByDay[$day] = setoranMatchedTransactions($conn, $schema, $company_id, $day);
-            $stmtDone = $conn->prepare("SELECT done FROM {$schema}.setoran_day WHERE company_id = ? AND setoran_date = ?");
-            $stmtDone->bind_param('ss', $company_id, $day);
+            $doneDays[$day] = false;
+        }
+        if ($days) {
+            // One query for every day on the page (it was one per day).
+            $dayIn = implode(',', array_fill(0, count($days), '?'));
+            $stmtDone = $conn->prepare("SELECT setoran_date, done FROM {$schema}.setoran_day WHERE company_id = ? AND setoran_date IN ($dayIn)");
+            $stmtDone->bind_param('s' . str_repeat('s', count($days)), $company_id, ...$days);
             $stmtDone->execute();
-            $doneDays[$day] = (bool)($stmtDone->get_result()->fetch_row()[0] ?? false);
+            foreach ($stmtDone->get_result() as $dr) {
+                $doneDays[substr((string)$dr['setoran_date'], 0, 10)] = (bool)$dr['done'];
+            }
             $stmtDone->close();
         }
 
@@ -195,11 +203,6 @@ function getPosHistory($conn, $schema, $params, $decoded){
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 
 try {
@@ -212,13 +215,15 @@ try {
 
     getPosHistory($conn, $schema, $_GET, $decoded);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn ?? null, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/pos/history.php',
         'method'        => $_SERVER['REQUEST_METHOD'] ?? null,
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

@@ -6,15 +6,9 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
+// resolveUserId() is accessResolveUserId() in core/Access.php, scoped to Raki's app_id (A2-046).
 function resolveUserId($conn, $username) {
-    $coreSchema = MOVIRA_CORE_SCHEMA;
-    $stmt = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? LIMIT 1");
-    $stmt->bind_param('s', $username);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    $stmt->close();
-    if (!$result || $result->num_rows === 0) return null;
-    return $result->fetch_assoc()['user_id'];
+    return accessResolveUserId($conn, (string)$username);
 }
 
 function getUserPoints($conn, $schema, $user_id, $company_id) {
@@ -99,7 +93,7 @@ function addPoints($conn, $schema, $input, object $decoded) {
         }
     }
 
-    $ledger_id = 'ledger' . uniqid();
+    $ledger_id = 'ledger' . bin2hex(random_bytes(8));
     $type      = 'adjustment';
     $now       = getCurrentDateTimeJakarta();
     $ref_type  = 'manual';
@@ -131,11 +125,6 @@ function addPoints($conn, $schema, $input, object $decoded) {
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
 
@@ -162,14 +151,16 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/reward/points.php',
         'method'          => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
     ]);
     jsonResponse(500, 'Internal Server Error');
 }

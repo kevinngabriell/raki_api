@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; } // tests run from the command line only (A3-041)
 // Run: php notification/tests/wa_recap_test.php
 require_once __DIR__ . '/../wa_recap_lib.php';
 $checks = 0; $failures = 0;
@@ -15,5 +16,17 @@ check('message has diff', str_contains($msg, '+Rp 500.000'), true);
 check('message has top menu', str_contains($msg, 'Aren Latte (30)'), true);
 $msg2 = waRecapMessage('X', '2026-10-21', ['omzet' => 0, 'transactions' => 0, 'cups' => 0, 'last_week' => null, 'top' => []]);
 check('no diff line without last week', str_contains($msg2, 'vs minggu lalu'), false);
+check('waText strips WhatsApp markup', waText('*Bold* _it_ ~x~ `c`'), '∗Bold∗ ＿it＿ ∼x∼ ˋcˋ');
+check('waText strips control characters', waText("a\x1bb\x00c"), 'abc');
+check('waText keeps newline-free normal text', waText('Raki Tebet 2'), 'Raki Tebet 2');
+check('waText on null', waText(null), '');
+check('htmlText escapes markup', htmlText('<b>"x"</b> & \'y\''), '&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; &#039;y&#039;');
+$hostile = waRecapMessage('*Evil* outlet', '2026-10-21', ['omzet' => 0, 'transactions' => 0, 'cups' => 0, 'last_week' => null, 'top' => []]);
+check('hostile outlet name cannot add formatting', str_contains($hostile, '*∗Evil∗ outlet*'), true);
+
+check('waChatId from 08', waChatId('0812-3456-7890'), '6281234567890@c.us');
+check('waChatId from +62', waChatId('+62 812 3456 7890'), '6281234567890@c.us');
+check('waChatId passes a group id through', waChatId('120363000000@g.us'), '120363000000@g.us');
+
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

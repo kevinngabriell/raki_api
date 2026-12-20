@@ -6,6 +6,37 @@ require_once(__DIR__ . '/../general.php');
 require_once(__DIR__ . '/../config.php');
 require_once(__DIR__ . '/../log.php');
 
+/**
+ * User-supplied text (outlet, menu, driver names, order notes) made safe to put in a WhatsApp message: control characters go and
+ * the formatting characters * _ ~ ` are replaced by look-alikes, so a name cannot bold or strike through the rest of the message (A3-046).
+ */
+/** "62812…" / "0812…" / "+62 812…" -> "62812…", or null when it isn't a plausible number. */
+function waDigits($raw): ?string {
+    $d = preg_replace('/\D/', '', (string)$raw);
+    if ($d === '') return null;
+    if (str_starts_with($d, '0')) $d = '62' . substr($d, 1);
+    return preg_match('/^62\d{8,13}$/', $d) ? $d : null;
+}
+
+/**
+ * The WAHA chatId for a stored contact ("0812…", "+62 812…", "62812…"): digits plus @c.us, the same shape on every path (A3-047).
+ * A contact that is not a plausible number (a group id, say) is passed through unchanged rather than dropped.
+ */
+function waChatId($raw): string {
+    $digits = waDigits($raw);
+    return $digits !== null ? $digits . '@c.us' : trim((string)$raw);
+}
+
+function waText($value): string {
+    $s = preg_replace('/[\x00-\x08\x0B-\x1F\x7F]/u', '', (string)$value) ?? '';
+    return strtr($s, ['*' => '∗', '_' => '＿', '~' => '∼', '`' => 'ˋ']);
+}
+
+/** User-supplied text made safe for an HTML email body (A3-046). */
+function htmlText($value): string {
+    return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
 function sendWhatsAppText($chatId, $text, $session = WAHA_SESSION) {
     $conn = DB::conn();
 
@@ -40,6 +71,7 @@ function sendWhatsAppText($chatId, $text, $session = WAHA_SESSION) {
         CURLOPT_HTTPHEADER     => $headers,
         CURLOPT_POSTFIELDS     => json_encode($payload),
         CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_CONNECTTIMEOUT => 3, // a WhatsApp gateway that is down must not hold a request for the whole timeout (A3-019)
         CURLOPT_TIMEOUT        => 6,
     ]);
 
@@ -138,7 +170,7 @@ if ($isCli) {
 
 // --- Main logic ---
 $conn  = DB::conn();
-$appId = '06660e87-37e7-491b-92c3-c772130eb57c';
+$appId = ACCOUNT_RAKI_APP_ID;
 $targets = [];
 
 if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
@@ -242,8 +274,8 @@ foreach ($targets as $target) {
             FROM {$schema}.transaction t
             JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
             WHERE t.company_id = ?
-              AND td.menu_id <> 'menu69112f46968b3'
-              AND YEARWEEK(t.transaction_date, 1) = YEARWEEK(CURDATE(), 1)
+              AND " . businessNonCupSql("td.menu_id") . "
+              AND t.transaction_date >= DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY) AND t.transaction_date < DATE_ADD(DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY), INTERVAL 7 DAY)
             GROUP BY t.transaction_id, t.created_by, t.total_amount
         ) x
         GROUP BY x.created_by
@@ -287,7 +319,7 @@ foreach ($targets as $target) {
     if (empty($rows)) {
         $text  = "Halo, tim *Raki* 👋\n\n";
         if (!empty($companyName)) {
-            $text .= "Berikut rekap transaksi mingguan untuk outlet *{$companyName}*.\n\n";
+            $text .= "Berikut rekap transaksi mingguan untuk outlet *" . waText($companyName) . "*.\n\n";
         }
         $text .= "Periode minggu ini: *" . $now->format('d M Y') . "*\n\n";
         $text .= "Belum ada transaksi yang tercatat minggu ini.\n\n";
@@ -299,7 +331,7 @@ foreach ($targets as $target) {
         $textLines[] = "";
 
         if (!empty($companyName)) {
-            $textLines[] = "Berikut rekap transaksi mingguan untuk outlet *{$companyName}*.";
+            $textLines[] = "Berikut rekap transaksi mingguan untuk outlet *" . waText($companyName) . "*.";
             $textLines[] = "";
         }
 
@@ -310,7 +342,7 @@ foreach ($targets as $target) {
             $driver      = $r['created_by'] ?: '-';
             $cups        = (int) $r['total_cup'];
             $amount      = formatRupiah((int) $r['total_amount']);
-            $textLines[] = "*{$driver}* — {$cups} cup (Total: {$amount})";
+            $textLines[] = "*" . waText($driver) . "* — {$cups} cup (Total: {$amount})";
         }
 
         $textLines[] = "";
@@ -323,7 +355,7 @@ foreach ($targets as $target) {
         $text = implode("\n", $textLines);
     }
 
-    $waResult = sendWhatsAppText($picContact, $text);
+    $waResult = sendWhatsAppText(waChatId($picContact), $text);
     $success  = $waResult['success'] ?? false;
 
     if ($success) {

@@ -6,11 +6,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function createIngredientCategory($conn, $schema, $input, $username) {
     if (!isset($input['category_name'])) {
         logApiError($conn, [
@@ -59,7 +54,7 @@ function createIngredientCategory($conn, $schema, $input, $username) {
     }
     $stmt->close();
 
-    $categoryID = "category" . uniqid();
+    $categoryID = "category" . bin2hex(random_bytes(8));
     $now = getCurrentDateTimeJakarta();
 
     $stmt = $conn->prepare("INSERT INTO {$schema}.ingredient_category (category_id, category_name, created_by, created_at) VALUES (?, ?, ?, ?)");
@@ -99,6 +94,7 @@ function createIngredientCategory($conn, $schema, $input, $username) {
 function getAllIngredientCategory($conn, $schema, $params, $username, $page = 1, $limit = 10) {
     $page = (int)$page;
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $search = '%' . ($params ?? '') . '%';
 
@@ -113,7 +109,7 @@ function getAllIngredientCategory($conn, $schema, $params, $username, $page = 1,
     $total = (int)$totalRow['total'];
     $stmt->close();
 
-    $query = "SELECT category_id, category_name FROM {$schema}.ingredient_category WHERE category_name LIKE ? LIMIT ? OFFSET ?";
+    $query = "SELECT category_id, category_name FROM {$schema}.ingredient_category WHERE category_name LIKE ? ORDER BY category_name, category_id LIMIT ? OFFSET ?";
     $stmt = $conn->prepare($query);
     if (!$stmt) {
         jsonResponse(500, 'Database query error');
@@ -283,15 +279,17 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/menu/ingredient_category.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $token_username ?? null,
         'company_id'      => null,
     ]);

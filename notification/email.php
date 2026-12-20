@@ -71,11 +71,6 @@ if ($isCli || !$isHttp) {
 
 // ── HTTP endpoint: POST /notification/email.php ───────────────────────────────
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 // A3-002: this used to let any signed-in user send any HTML to any address from the company SMTP account (an open mail
 // relay). Nothing in the dashboard calls it, so the HTTP entry point is gone. sendEmail() above stays for internal callers
 // (OTP / report mails), which build their own fixed content.

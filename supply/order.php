@@ -118,22 +118,27 @@ function createOrderTransaction($conn, $schema, $input, $username){
             jsonResponse(400, "Bahan nonaktif tidak bisa dipesan (index $idx)");
         }
 
+        // The price comes from the catalog. A bahan without a catalog price is refused, not priced by whatever the client sent (A3-039).
+        if ($ing['price'] === null) {
+            jsonResponse(400, "Bahan belum punya harga di katalog (index $idx)", ['reason' => 'no_catalog_price']);
+        }
         $prepared_items[] = [
             'ingredient_id' => $ingredient_id,
             'qty'           => (float)$qty,
-            'unit_price'    => $ing['price'] !== null ? (float)$ing['price'] : (float)$unit_price,
+            'unit_price'    => (float)$ing['price'],
         ];
     }
     $total_amount = 0.0;
     foreach ($prepared_items as $pi) {
-        $total_amount += $pi['qty'] * $pi['unit_price'];
+        $total_amount += round($pi['qty'] * $pi['unit_price']); // whole rupiah per line, so the order total is the sum of what the lines say
     }
 
     $generateId = function ($prefix = '') {
         return $prefix . bin2hex(random_bytes(8));
     };
     $generateOrderCode = function () {
-        return 'SO' . date('YmdHis') . mt_rand(100, 999);
+        // 6 random hex digits (16 million per second), not 3 decimal digits: two orders in the same second no longer collide (A3-039).
+        return 'SO' . date('YmdHis') . strtoupper(bin2hex(random_bytes(3)));
     };
 
     $supply_order_id = $generateId('so_');
@@ -248,13 +253,13 @@ function createOrderTransaction($conn, $schema, $input, $username){
             $requestedAtDisplay = date('d-m-Y H:i', strtotime($now));
 
             $text = "Halo, tim *Raki*\n\n"
-                . "Ada permintaan suplai baru dari mitra *{$fromCompanyName}*.\n\n"
+                . "Ada permintaan suplai baru dari mitra *" . waText($fromCompanyName) . "*.\n\n"
                 . "*Kode Order:* {$order_code}\n"
                 . "*Tgl Permintaan:* {$requestedAtDisplay}\n"
                 . "*Jumlah Item:* {$item_count} jenis\n"
                 . "*Total Kuantitas:* {$total_qty} unit\n\n"
                 . (!empty($notes)
-                    ? "*Catatan dari mitra:*\n\"{$notes}\"\n\n"
+                    ? "*Catatan dari mitra:*\n\"" . waText($notes) . "\"\n\n"
                     : ""
                 )
                 . "Silakan dicek dan diproses melalui *Dashboard Raki* pada menu *Supply Order*.\n\n"
@@ -321,16 +326,42 @@ function getSupplyOrderDetail($conn, $schema, $order_id){
     }
     $stmtDetail->close();
 
+    // Status history from the audit trail (empty when migration 016 is not applied).
+    $history = [];
+    try {
+        $stmtHist = $conn->prepare("SELECT actor_username, before_json, after_json, note, created_at FROM {$schema}.audit_log
+            WHERE target_type = 'supply_order' AND target_id = ? AND action = 'supply_order.status' ORDER BY audit_id");
+        if ($stmtHist) {
+            $stmtHist->bind_param('s', $order_id);
+            $stmtHist->execute();
+            foreach ($stmtHist->get_result() as $h) {
+                $history[] = [
+                    'by'     => $h['actor_username'],
+                    'from'   => json_decode((string)$h['before_json'], true)['status'] ?? null,
+                    'to'     => json_decode((string)$h['after_json'], true)['status'] ?? null,
+                    'reason' => $h['note'],
+                    'at'     => $h['created_at'],
+                ];
+            }
+            $stmtHist->close();
+        }
+    } catch (Throwable $e) {
+        error_log('supply order history unavailable: ' . $e->getMessage());
+    }
+
     jsonResponse(200, 'Success', [
         'order' => $order,
         'items' => $details,
+        'history' => $history,
     ]);
 }
 
 function getSupplyOrders($conn, $schema, $page = 1, $limit = 10){
     $limit = pageLimit($limit);
     $coreSchema = MOVIRA_CORE_SCHEMA;
-    $excludedCompanyId = 'company691b31b41ea7b';
+    $excludedCompanyId = ACCESS_DEV_COMPANY_ID;
+
+    $page = pageNumber($page);
 
     $offset = ($page - 1) * $limit;
 
@@ -562,10 +593,12 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     }
 
     $setClause = implode(', ', $setParts);
-    $allTypes = $setTypes . 's';
-    $allValues = array_merge($setValues, [$order_id]);
+    $allTypes = $setTypes . 'ss';
+    $allValues = array_merge($setValues, [$order_id, $current['status']]);
 
-    $update_stmt = $conn->prepare("UPDATE {$schema}.supply_order SET {$setClause} WHERE supply_order_id = ?");
+    // The status read above must still be the status stored: two people pressing "setujui" and "tolak" at once used to both pass the
+    // check and the last one won silently (A3-014).
+    $update_stmt = $conn->prepare("UPDATE {$schema}.supply_order SET {$setClause} WHERE supply_order_id = ? AND status = ?");
     $update_stmt->bind_param($allTypes, ...$allValues);
 
     if (!$update_stmt->execute()) {
@@ -586,8 +619,11 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     $update_stmt->close();
 
     if ($affected === 0) {
-        jsonResponse(404, 'Supply order not found');
+        jsonResponse(409, 'Status order sudah berubah, muat ulang halaman', ['reason' => 'status_changed']);
     }
+
+    // Who moved the order, from what to what, and why (A3-043). The order row only keeps the last timestamp per status.
+    auditLog($conn, $actor, 'supply_order.status', 'supply_order', (string)$order_id, ['status' => $current['status']], ['status' => $status], $reason !== '' ? $reason : null);
 
     $statusText = ['approved' => 'disetujui', 'processing' => 'diproses', 'shipped' => 'dikirim', 'completed' => 'selesai', 'rejected' => 'ditolak', 'cancelled' => 'dibatalkan'][$status] ?? $status;
     $notifyCompany = $isPusat ? $current['from_company_id'] : $current['to_company_id'];
@@ -601,11 +637,6 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
         'shipping'        => $shipping_company_val,
         'reason'          => $reason !== '' ? $reason : null,
     ]);
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
 }
 
 $decoded = requireAuth();
@@ -672,13 +703,15 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/supply/order.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

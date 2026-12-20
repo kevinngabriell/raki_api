@@ -11,8 +11,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { http_response_code(200); exit(); }
-
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
@@ -55,16 +53,24 @@ try {
             $series = [];
             foreach ($stmt->get_result() as $r) $series[$r['ingredient_id']][] = ['at' => $r['counted_at'], 'qty' => (float)$r['qty']];
             $stmt->close();
+            // Every completed delivery of the window in ONE query, then summed per interval in PHP (it was one query per ingredient per interval, A3-017).
+            $deliveries = [];
+            if ($series) {
+                $stmt = $conn->prepare("SELECT D.ingredient_id, O.completed_at, SUM(D.qty) AS qty FROM {$schema}.supply_order O JOIN {$schema}.supply_order_detail D ON D.supply_order_id = O.supply_order_id
+                    WHERE O.from_company_id = ? AND O.status = 'completed' AND O.completed_at > DATE_SUB(NOW(), INTERVAL 15 DAY) GROUP BY D.ingredient_id, O.completed_at");
+                $stmt->bind_param('s', $companyId);
+                $stmt->execute();
+                foreach ($stmt->get_result() as $r) $deliveries[$r['ingredient_id']][] = ['at' => $r['completed_at'], 'qty' => (float)$r['qty']];
+                $stmt->close();
+            }
             foreach ($series as $ingId => $points) {
                 if (count($points) < 2) continue;
                 $used = 0.0;
                 for ($i = 1; $i < count($points); $i++) {
-                    $stmt = $conn->prepare("SELECT COALESCE(SUM(D.qty), 0) FROM {$schema}.supply_order O JOIN {$schema}.supply_order_detail D ON D.supply_order_id = O.supply_order_id
-                        WHERE O.from_company_id = ? AND O.status = 'completed' AND D.ingredient_id = ? AND O.completed_at > ? AND O.completed_at <= ?");
-                    $stmt->bind_param('ssss', $companyId, $ingId, $points[$i - 1]['at'], $points[$i]['at']);
-                    $stmt->execute();
-                    $recv = (float)$stmt->get_result()->fetch_row()[0];
-                    $stmt->close();
+                    $recv = 0.0;
+                    foreach ($deliveries[$ingId] ?? [] as $d) {
+                        if ($d['at'] > $points[$i - 1]['at'] && $d['at'] <= $points[$i]['at']) $recv += $d['qty'];
+                    }
                     $used += max(0, $points[$i - 1]['qty'] + $recv - $points[$i]['qty']);
                 }
                 $days = max(1, (strtotime($points[count($points) - 1]['at']) - strtotime($points[0]['at'])) / 86400);
@@ -93,7 +99,7 @@ try {
                 $clean[$id] = (float)$it['qty'];
             }
 
-            $countId = 'cnt' . uniqid();
+            $countId = 'cnt' . bin2hex(random_bytes(8));
             $by = $decoded->username;
             $conn->begin_transaction();
             try {
@@ -119,7 +125,9 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 } catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/supply/stock.php', 'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null, 'company_id' => $decoded->company_id ?? null]);
+        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
+        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
     jsonResponse(500, 'Internal Server Error');
 }

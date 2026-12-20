@@ -13,9 +13,10 @@ function getUserProfile($conn, $username) {
     $stmt = $conn->prepare("SELECT user_id, username, account_status, app_id, app_role_id, company_id,
                      phone_number, first_name, language, email, created_at, updated_at
                      FROM {$coreSchema}.app_user
-                     WHERE username = ?
+                     WHERE username = ? AND app_id = ?
                      LIMIT 1");
-    $stmt->bind_param('s', $username);
+    $appId = ACCOUNT_RAKI_APP_ID;
+    $stmt->bind_param('ss', $username, $appId);
     $stmt->execute();
     $result = $stmt->get_result();
     $stmt->close();
@@ -50,9 +51,10 @@ function updateUserProfile($conn, $decoded, $input) {
 
     $stmt = $conn->prepare("SELECT user_id, username, password, app_id, first_name, phone_number, email, language
                             FROM {$coreSchema}.app_user
-                            WHERE username = ?
+                            WHERE username = ? AND app_id = ?
                             LIMIT 1");
-    $stmt->bind_param('s', $tokenUsername);
+    $appId = ACCOUNT_RAKI_APP_ID;
+    $stmt->bind_param('ss', $tokenUsername, $appId);
     $stmt->execute();
     $current = $stmt->get_result()->fetch_assoc();
     $stmt->close();
@@ -75,8 +77,7 @@ function updateUserProfile($conn, $decoded, $input) {
         // A1-004: current_password is a password oracle (403 vs 200): lock it out like login.
         $pwKey = RateLimiter::key('profile_pw', $tokenUsername);
         RateLimiter::enforce(RateLimiter::blocked($pwKey, 5, 900));
-        // login.php escapes the password before password_verify(), so it is checked the same way.
-        if (!password_verify(mysqli_real_escape_string($conn, $password), $current['password'])) {
+        if (authPasswordCheck($conn, $password, (string)$current['password']) === 'fail') {
             RateLimiter::enforce(RateLimiter::hit($pwKey, 5, 900));
             logApiError($conn, [
                 'error_level'     => 'warning',
@@ -120,8 +121,13 @@ function updateUserProfile($conn, $decoded, $input) {
 
     // Column names come from accountValidateProfileUpdate's fixed set, never from the client.
     $assignments = implode(', ', array_map(fn($col) => "$col = ?", array_keys($changes)));
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET $assignments, updated_at = NOW() WHERE user_id = ?");
     $values = array_values($changes);
+    if (isset($changes['phone_number'])) {
+        // OTP login and password reset identify the user by phone_e164 when it is filled in (A1-028); keep it in step, never invent one.
+        $assignments .= ', phone_e164 = IF(phone_e164 IS NULL OR phone_e164 = \'\', phone_e164, ?)';
+        $values[] = '+' . $changes['phone_number'];
+    }
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET $assignments, updated_at = NOW() WHERE user_id = ?");
     $values[] = $current['user_id'];
     $stmt->bind_param(str_repeat('s', count($values)), ...$values);
 
@@ -136,11 +142,17 @@ function updateUserProfile($conn, $decoded, $input) {
     }
     $stmt->close();
 
+    // Sensitive changes leave a trail: who changed which sign-in field, from where (values of email/phone are not stored).
+    $sensitive = array_values(array_intersect(array_keys($changes), ACCOUNT_SENSITIVE_PROFILE_FIELDS));
+    if ($sensitive) {
+        auditLog($conn, $decoded, 'profile.update', 'user', (string)$current['user_id'], null, ['fields' => $sensitive], isset($changes['username']) ? 'username: ' . $tokenUsername . ' -> ' . $changes['username'] : null);
+    }
+
     $response = ['changed' => array_keys($changes)];
 
     if (isset($changes['username'])) {
         // New username, same company/role, and the same session start so the 30-day cap of the login still applies.
-        [$newJwt, $newPayload] = authIssueToken($changes['username'], $decoded->company_id ?? null, $decoded->role ?? null, (int)($decoded->ses ?? $decoded->iat ?? time()));
+        [$newJwt, $newPayload] = authIssueToken($changes['username'], $decoded->company_id ?? null, $decoded->role ?? null, (int)($decoded->ses ?? $decoded->iat ?? time()), (string)$current['user_id']);
         $response['token']      = $newJwt;
         $response['expires_in'] = $newPayload['exp'];
     }
@@ -158,35 +170,16 @@ function updateUserProfile($conn, $decoded, $input) {
     jsonResponse(200, 'Profil berhasil diperbarui', $response);
 }
 
-try {
-    $decoded = requireAuth();
-    $conn = DB::conn();
-    $method = $_SERVER['REQUEST_METHOD'];
+$decoded = requireAuth();
+$conn = DB::conn();
 
-    switch ($method) {
-        case 'GET':
-            getUserProfile($conn, $decoded->username);
-            break;
-        case 'PATCH':
-            updateUserProfile($conn, $decoded, json_decode(file_get_contents('php://input'), true));
-            break;
-        default:
-            jsonResponse(405, 'Method Not Allowed');
-            break;
-    }
-
-} catch (Exception $e) {
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/account/profile.php',
-        'method'          => '',
-        'error_message'   => $e->getMessage(),
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
+switch ($_SERVER['REQUEST_METHOD']) {
+    case 'GET':
+        getUserProfile($conn, $decoded->username);
+        break;
+    case 'PATCH':
+        updateUserProfile($conn, $decoded, readJsonBody());
+        break;
+    default:
+        jsonResponse(405, 'Method Not Allowed');
 }
-
-?>

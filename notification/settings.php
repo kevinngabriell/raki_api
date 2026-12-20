@@ -6,11 +6,6 @@ require_once('../general.php');
 require_once('../config.php');
 require_once('../log.php');
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function getNotifSettings($conn, $username, $schema) {
     $stmt = $conn->prepare("SELECT general_notif FROM {$schema}.user_notification_settings WHERE username = ? LIMIT 1");
     if (!$stmt) {

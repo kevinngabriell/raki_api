@@ -8,6 +8,7 @@
 const ACCESS_ROLE_OWNER = 'app_role6902bbb67a429';
 const ACCESS_ROLE_MITRA = 'app_role6902bc0633f27';
 const ACCESS_ROLE_ABANG = 'app_role6902bc0cbb991';
+const ACCESS_ROLE_OUTLET = 'app_role6a2d1c8e22260';
 // Pusat (head office): the only company a supply order may be addressed to. Same default as the dashboard's
 // NEXT_PUBLIC_PUSAT_COMPANY_ID; if production overrides that, set PUSAT_COMPANY_ID in the API .env to the same value (A3-006).
 function accessPusatCompanyId(): string {
@@ -18,6 +19,7 @@ function accessPusatCompanyId(): string {
 const ACCESS_DEV_COMPANY_ID = 'company691b31b41ea7b';
 
 require_once __DIR__ . '/../account/account_rules.php';
+require_once __DIR__ . '/Business.php';
 
 function accessIsOwner(object $decoded): bool {
     return ($decoded->role ?? '') === ACCESS_ROLE_OWNER;
@@ -101,6 +103,21 @@ function requireOwnOrManagedUser(mysqli $conn, object $decoded, ?string $company
         jsonResponse(403, 'User ini bukan bagian dari outlet tersebut');
     }
     return [$companyId, $username];
+}
+
+/**
+ * The Raki user_id behind a username, or null. Scoped to Raki's app_id: app_user is shared with the sibling apps in movira_core,
+ * so a username alone could resolve to a user of another app (A2-046). One helper for reward/ and member/.
+ */
+function accessResolveUserId(mysqli $conn, string $username): ?string {
+    $core = MOVIRA_CORE_SCHEMA;
+    $app = ACCOUNT_RAKI_APP_ID;
+    $stmt = $conn->prepare("SELECT user_id FROM {$core}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
+    $stmt->bind_param('ss', $username, $app);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return $row ? (string)$row['user_id'] : null;
 }
 
 /** Answers 403 unless the user is an Owner or Mitra. */

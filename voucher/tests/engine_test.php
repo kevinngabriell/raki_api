@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; } // tests run from the command line only (A3-041)
 // Pure parts of voucher/engine.php and the new promo types. Run: php voucher/tests/engine_test.php
 require_once __DIR__ . '/../engine.php';
 
@@ -20,7 +21,7 @@ check('percentage floors', voucherComputeDiscount('percentage', 15, null, 999), 
 
 check('code normalized', voucherNormalizeCode(' tst-ab12 '), 'TST-AB12');
 $code = voucherRandomCode('TST');
-check('code shape', preg_match('/^TST-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/', $code), 1);
+check('code shape', preg_match('/^TST-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/', $code), 1);
 
 // promo types
 $promoBase = ['promo_id' => 'p', 'promo_name' => 'P', 'buy_quantity' => 1, 'max_applications' => null, 'min_item_price' => null,
@@ -69,6 +70,25 @@ $voucher = ['is_active' => 1, 'is_archived' => 0, 'start_date' => '2026-10-01', 
 check('null sale date rejected', voucherEvaluate($mysqli, 'raki', $voucher, 'c', null, [], [], null)['reason'], 'invalid_date');
 check('sale date after end rejected', voucherEvaluate($mysqli, 'raki', $voucher, 'c', null, [], [], '2026-11-02')['reason'], 'expired');
 check('sale date before start rejected', voucherEvaluate($mysqli, 'raki', $voucher, 'c', null, [], [], '2026-09-30')['reason'], 'not_started');
+
+// A2-019: dates are strict Y-m-d, and one rule set judges the terms.
+check('date ok', voucherNormalizeDate('2026-10-05'), '2026-10-05');
+check('date word rejected', voucherNormalizeDate('tomorrow'), null);
+check('date without zero padding rejected', voucherNormalizeDate('2026-1-5'), null);
+check('impossible date rejected', voucherNormalizeDate('2026-02-31'), null);
+check('date array rejected', voucherNormalizeDate(['2026-10-05']), null);
+$terms = ['discount_type' => 'percentage', 'discount_value' => 10, 'min_transaction' => 0, 'max_discount' => null, 'max_total_usage' => null, 'start_date' => '2026-10-01', 'end_date' => '2026-10-31'];
+check('terms ok', voucherCheckTerms($terms), null);
+check('percentage over 100', voucherCheckTerms(['discount_value' => 500] + $terms), 'percentage discount cannot be more than 100');
+check('end before start', voucherCheckTerms(['end_date' => '2026-09-01'] + $terms), 'start_date cannot be greater than end_date');
+check('negative minimum', voucherCheckTerms(['min_transaction' => -1] + $terms), 'min_transaction cannot be negative');
+check('negative cap', voucherCheckTerms(['max_discount' => -5] + $terms), 'max_discount cannot be negative');
+check('zero usage cap', voucherCheckTerms(['max_total_usage' => 0] + $terms), 'max_total_usage must be at least 1');
+check('bad date', voucherCheckTerms(['start_date' => null] + $terms), 'Invalid date format (use YYYY-MM-DD)');
+
+// A2-015: spreading a discount over lines that are all free must not divide by zero.
+check('allocate over zero total', promoAllocate(500, [0, 0]), [0, 0]);
+check('allocate keeps the total', array_sum(promoAllocate(1001, [3000, 3000, 4000])), 1001);
 
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

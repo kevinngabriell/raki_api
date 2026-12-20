@@ -8,7 +8,7 @@ require_once '../log.php';
 
 function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $coreSchema = MOVIRA_CORE_SCHEMA;
-    $excludedCompanyId = 'company691b31b41ea7b';
+    $excludedCompanyId = ACCESS_DEV_COMPANY_ID;
 
     if (!empty($company_id)) {
         $companyParam = $company_id;
@@ -36,6 +36,8 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         $startDate = date('Y-m-d', strtotime('-30 days'));
     }
 
+    [$startDate, $endDate] = requireDateRange($startDate, $endDate);
+
     $startDateTime = $startDate . ' 00:00:00';
     $endDateTime   = $endDate . ' 23:59:59';
 
@@ -43,7 +45,8 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
 
     $whereTrxFrag        = "WHERE T.company_id {$trxOp} ? AND T.transaction_date BETWEEN ? AND ?";
     $whereTrxNoAliasFrag = "WHERE company_id {$trxOp} ? AND transaction_date BETWEEN ? AND ?";
-    $whereSoFrag         = "WHERE SO.from_company_id {$trxOp} ? AND SO.requested_at BETWEEN ? AND ?";
+    // Rejected and cancelled orders were never bought: they do not count as purchases (A3-011).
+    $whereSoFrag         = "WHERE SO.from_company_id {$trxOp} ? AND SO.requested_at BETWEEN ? AND ? AND SO.status NOT IN ('rejected', 'cancelled')";
 
     // 1) Payment method breakdown (amount + percentage)
     // Sums transaction_payment.amount, so a split payment (cash + QRIS) is not counted twice.
@@ -133,7 +136,7 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $stmtCreated->close();
 
     // 4) Total supply order amount per ingredient + company (from_company)
-    $sqlIngredientPurchase = "SELECT COALESCE(SUM(SO.total_amount), 0) AS total_trx, I.ingredient_name, AC.company_name FROM {$schema}.supply_order SO LEFT JOIN {$schema}.supply_order_detail SOD ON SO.supply_order_id = SOD.supply_order_id LEFT JOIN {$schema}.ingredient I ON SOD.ingredient_id = I.ingredient_id LEFT JOIN {$coreSchema}.app_company AC ON SO.from_company_id = AC.company_id {$whereSoFrag} AND SO.to_company_id <> ? GROUP BY I.ingredient_name, AC.company_name ORDER BY total_trx DESC";
+    $sqlIngredientPurchase = "SELECT COALESCE(SUM(SOD.subtotal), 0) AS total_trx, I.ingredient_name, AC.company_name FROM {$schema}.supply_order SO LEFT JOIN {$schema}.supply_order_detail SOD ON SO.supply_order_id = SOD.supply_order_id LEFT JOIN {$schema}.ingredient I ON SOD.ingredient_id = I.ingredient_id LEFT JOIN {$coreSchema}.app_company AC ON SO.from_company_id = AC.company_id {$whereSoFrag} AND SO.to_company_id <> ? GROUP BY I.ingredient_name, AC.company_name ORDER BY total_trx DESC";
     $stmtIng = $conn->prepare($sqlIngredientPurchase);
     if (!$stmtIng) {
         logApiError($conn, [
@@ -412,13 +415,9 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
+    requireManager($decoded); // the dashboard is for Owner / Mitra; a till (Outlet, Abang) has no business reading outlet-wide figures (A3-012)
 
     $conn = DB::conn();
     $schema = DB_SCHEMA;
@@ -445,15 +444,17 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/dashboard/statistic.php',
         'method'        => '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

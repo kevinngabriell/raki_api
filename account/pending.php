@@ -7,9 +7,6 @@ require_once '../config.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 
-use Firebase\JWT\JWT;
-use Firebase\JWT\Key;
-
 // Owner review of self-registered accounts (account/register.php creates them pending).
 //   GET   ?page=1&limit=20                        list pending sign-ups
 //   PATCH { user_id, action: approve, app_role_id, company_id? }
@@ -35,6 +32,7 @@ function getPendingAccounts($conn, $decoded, bool $isOwner, $page, $limit){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $page  = max(1, (int)$page);
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
 
     $appId  = ACCOUNT_RAKI_APP_ID;
@@ -47,6 +45,7 @@ function getPendingAccounts($conn, $decoded, bool $isOwner, $page, $limit){
     $stmtCount->bind_param(str_repeat('s', count($countParams)), ...$countParams);
     $stmtCount->execute();
     $total = (int)$stmtCount->get_result()->fetch_assoc()['total'];
+    $stmtCount->close();
 
     // Oldest first: whoever has been waiting longest gets reviewed first.
     $listParams = array_merge([$appId, $status], $scopeParams, [$offset, $limit]);
@@ -54,6 +53,7 @@ function getPendingAccounts($conn, $decoded, bool $isOwner, $page, $limit){
     $stmt->bind_param(str_repeat('s', count($listParams) - 2) . 'ii', ...$listParams);
     $stmt->execute();
     $users = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
     // Driver = signed up with a company code (company_id set); Mitra/Franchise = none yet.
     foreach ($users as &$u) {
         $u['account_type'] = ($u['company_id'] ?? '') !== '' ? 'abang' : 'mitra';
@@ -88,6 +88,7 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     $stmtUser->bind_param('ss', $userId, $appId);
     $stmtUser->execute();
     $user = $stmtUser->get_result()->fetch_assoc();
+    $stmtUser->close();
 
     if (!$user) {
         jsonResponse(404, 'Akun tidak ditemukan.');
@@ -137,12 +138,14 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
             throw $e;
         }
 
-        // There is no column for the reason yet; it is only echoed back.
+        // Who rejected whom, when and why lives in audit_log (A1-027); the reason is also echoed back to the reviewer.
+        $reason = is_string($input['reason'] ?? null) ? trim($input['reason']) : null;
+        auditLog($conn, $decoded, 'account.reject', 'user', $userId, ['account_status' => ACCOUNT_STATUS_PENDING], ['account_status' => $newStatus], $reason);
         jsonResponse(200, 'Pendaftaran ditolak', [
             'user_id'        => $userId,
             'username'       => $user['username'],
             'account_status' => $newStatus,
-            'reason'         => isset($input['reason']) ? trim((string)$input['reason']) : null,
+            'reason'         => $reason,
         ]);
     }
 
@@ -177,7 +180,8 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     if ($roleName === null) {
         jsonResponse(400, 'app_role_id tidak valid.');
     }
-    if (!accountIsGrantableRole($roleName)) {
+    // By role id, not by name: a new role called e.g. "Outlet Admin" must not become grantable by accident (A1-015).
+    if (!accountIsGrantableRole($appRoleId)) {
         jsonResponse(403, "Role $roleName tidak bisa diberikan lewat persetujuan akun.");
     }
     if ($requestedCompanyId !== '' && $appRoleId !== ACCESS_ROLE_ABANG) {
@@ -186,26 +190,47 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
 
     $newStatus = ACCOUNT_STATUS_ACTIVE;
     $pending = ACCOUNT_STATUS_PENDING;
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET account_status = ?, app_role_id = ?, company_id = ?, updated_at = NOW() WHERE user_id = ? AND account_status = ?");
-    $stmt->bind_param('sssss', $newStatus, $appRoleId, $companyId, $userId, $pending);
-    $stmt->execute();
-    if ($stmt->affected_rows !== 1) {
-        jsonResponse(409, 'Akun ini tidak sedang menunggu persetujuan.');
+    $stmtReviewer = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
+    $reviewerName = (string)($decoded->username ?? '');
+    $stmtReviewer->bind_param('ss', $reviewerName, $appId);
+    $stmtReviewer->execute();
+    $reviewerUserId = $stmtReviewer->get_result()->fetch_row()[0] ?? null;
+    $stmtReviewer->close();
+    // Everything the approval touches (user, outlet, customer, company code) succeeds or fails together; before, a failure
+    // while issuing the code left a verified user next to a pending outlet with no code (A1-026).
+    $conn->begin_transaction();
+    try {
+        // Who approved and when are kept on the row too (columns already in app_user).
+        $stmt = $conn->prepare("UPDATE {$coreSchema}.app_user SET account_status = ?, app_role_id = ?, company_id = ?, approved_by_user_id = ?, approved_at = NOW(), updated_at = NOW() WHERE user_id = ? AND account_status = ?");
+        $stmt->bind_param('ssssss', $newStatus, $appRoleId, $companyId, $reviewerUserId, $userId, $pending);
+        $stmt->execute();
+        $approved = $stmt->affected_rows === 1;
+        $stmt->close();
+        if (!$approved) {
+            $conn->rollback();
+            jsonResponse(409, 'Akun ini tidak sedang menunggu persetujuan.');
+        }
+
+        if (!empty($activatesOutlet)) {
+            // The outlet and its customer were 'pending' since sign-up; approval makes them active.
+            $stmtOutlet = $conn->prepare("UPDATE {$coreSchema}.app_company SET status = 'active' WHERE company_id = ? AND status = 'pending'");
+            $stmtOutlet->bind_param('s', $companyId);
+            $stmtOutlet->execute();
+            $stmtOutlet->close();
+            $stmtCustomer = $conn->prepare("UPDATE {$coreSchema}.customer c JOIN {$coreSchema}.app_company co ON co.customer_id = c.customer_id SET c.status = 'active' WHERE co.company_id = ? AND c.status = 'pending'");
+            $stmtCustomer->bind_param('s', $companyId);
+            $stmtCustomer->execute();
+            $stmtCustomer->close();
+            // The outlet is live now: its drivers need a company code to sign up (none exists until this point).
+            accountIssueCompanyCodeIfMissing($conn, $companyId);
+        }
+        $conn->commit();
+    } catch (Throwable $e) {
+        $conn->rollback();
+        throw $e;
     }
 
-    if (!empty($activatesOutlet)) {
-        // The outlet and its customer were 'pending' since sign-up; approval makes them active.
-        $stmtOutlet = $conn->prepare("UPDATE {$coreSchema}.app_company SET status = 'active' WHERE company_id = ? AND status = 'pending'");
-        $stmtOutlet->bind_param('s', $companyId);
-        $stmtOutlet->execute();
-        $stmtOutlet->close();
-        $stmtCustomer = $conn->prepare("UPDATE {$coreSchema}.customer c JOIN {$coreSchema}.app_company co ON co.customer_id = c.customer_id SET c.status = 'active' WHERE co.company_id = ? AND c.status = 'pending'");
-        $stmtCustomer->bind_param('s', $companyId);
-        $stmtCustomer->execute();
-        $stmtCustomer->close();
-        // The outlet is live now: its drivers need a company code to sign up (none exists until this point).
-        accountIssueCompanyCodeIfMissing($conn, $companyId);
-    }
+    auditLog($conn, $decoded, 'account.approve', 'user', $userId, ['account_status' => ACCOUNT_STATUS_PENDING], ['account_status' => $newStatus, 'app_role_id' => $appRoleId, 'company_id' => $companyId]);
 
     jsonResponse(200, 'Akun disetujui', [
         'user_id'        => $userId,
@@ -217,66 +242,28 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+$decoded = requireAuth(); // also records the actor in the request log (A1-026)
+$conn = DB::conn();
+
+// Owner (Movira team) reviews every sign-up; Mitra/Franchise reviews drivers of its own outlet.
+$isOwner = accessIsOwner($decoded);
+if (!$isOwner && !accessIsMitra($decoded)) {
+    jsonResponse(403, 'Hanya Owner atau Mitra yang bisa meninjau pendaftaran akun.');
 }
 
-$headers = getAuthHeaders();
-$authHeader = $headers['authorization'] ?? null;
+switch ($_SERVER['REQUEST_METHOD']) {
+    case 'GET':
+        getPendingAccounts($conn, $decoded, $isOwner, $_GET['page'] ?? 1, $_GET['limit'] ?? 20);
+        break;
 
-if (!$authHeader) {
-    jsonResponse(401, 'Authorization header not found');
-}
+    case 'PATCH':
+        $input = json_decode(file_get_contents('php://input'), true);
+        if (!is_array($input)) {
+            jsonResponse(400, 'Invalid JSON body');
+        }
+        reviewPendingAccount($conn, $input, $decoded, $isOwner);
+        break;
 
-try {
-    $token = preg_replace('/^Bearer\s+/i', '', trim($authHeader));
-    try {
-        $decoded = JWT::decode($token, new Key($_ENV['JWT_SECRET'], 'HS256'));
-    } catch (Exception $e) {
-        jsonResponse(401, 'Invalid or expired token');
-    }
-    requireActiveAccount($decoded);
-
-    $conn = DB::conn();
-
-    // Owner (Movira team) reviews every sign-up; Mitra/Franchise reviews drivers of its own outlet.
-    $reviewerRole = accountRoleName($conn, $decoded->role ?? null);
-    $isOwner = $reviewerRole === 'Owner';
-    if (!$isOwner && !accountIsMitraRole($reviewerRole)) {
-        jsonResponse(403, 'Hanya Owner atau Mitra yang bisa meninjau pendaftaran akun.');
-    }
-
-    $method = $_SERVER['REQUEST_METHOD'];
-    switch ($method) {
-        case 'GET':
-            getPendingAccounts($conn, $decoded, $isOwner, $_GET['page'] ?? 1, $_GET['limit'] ?? 20);
-            break;
-
-        case 'PATCH':
-            $input = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($input)) {
-                jsonResponse(400, 'Invalid JSON body');
-            }
-            reviewPendingAccount($conn, $input, $decoded, $isOwner);
-            break;
-
-        default:
-            jsonResponse(405, 'Method Not Allowed');
-    }
-
-} catch (Exception $e) {
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/pending.php',
-        'method'        => $_SERVER['REQUEST_METHOD'] ?? null,
-        'error_message' => $e->getMessage(),
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
+    default:
+        jsonResponse(405, 'Method Not Allowed');
 }

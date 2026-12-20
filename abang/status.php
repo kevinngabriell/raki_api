@@ -8,11 +8,6 @@ require_once '../log.php';
 
 header("Content-Type: application/json");
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 /**
  * Online/offline + last-seen status for every driver belonging to a company.
  *
@@ -22,7 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
  */
 function getDriverStatus($conn, $schema, $company_id) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
-    $stmtRoster = $conn->prepare("SELECT username, first_name, last_name, phone_number, account_status, updated_at FROM {$coreSchema}.app_user WHERE company_id = ? AND app_role_id = 'app_role6902bc0cbb991' AND account_status NOT IN ('suspended', 'disabled', 'rejected') ORDER BY first_name ASC, username ASC");
+    $stmtRoster = $conn->prepare("SELECT username, first_name, last_name, phone_number, account_status, updated_at FROM {$coreSchema}.app_user WHERE company_id = ? AND app_id = '" . ACCOUNT_RAKI_APP_ID . "' AND app_role_id = '" . ACCESS_ROLE_ABANG . "' AND account_status NOT IN ('suspended', 'disabled', 'rejected') ORDER BY first_name ASC, username ASC");
 
     if (!$stmtRoster) {
         logApiError($conn, [
@@ -55,7 +50,7 @@ function getDriverStatus($conn, $schema, $company_id) {
     // ambiguity handled in session/active-drivers.php and nearby-abang.php), so
     // resolve it back to app_user.username before matching against the roster.
     $stmtSessions = $conn->prepare(
-        "SELECT COALESCE(au.username, ws.user_id) AS driver_username, ws.session_id, ws.status, ws.started_at, ws.ended_at
+        "SELECT COALESCE(au1.username, au2.username, ws.user_id) AS driver_username, ws.session_id, ws.status, ws.started_at, ws.ended_at
          FROM {$schema}.work_session ws
          INNER JOIN (
              SELECT user_id, MAX(started_at) AS max_started
@@ -63,7 +58,7 @@ function getDriverStatus($conn, $schema, $company_id) {
              WHERE company_id = ?
              GROUP BY user_id
          ) latest ON latest.user_id = ws.user_id AND latest.max_started = ws.started_at
-         LEFT JOIN {$coreSchema}.app_user au ON au.username = ws.user_id OR au.phone_number = ws.user_id OR au.user_id = ws.user_id
+         LEFT JOIN {$coreSchema}.app_user au1 ON au1.username = ws.user_id AND au1.app_id = '" . ACCOUNT_RAKI_APP_ID . "' LEFT JOIN {$coreSchema}.app_user au2 ON au2.user_id = ws.user_id
          WHERE ws.company_id = ?"
     );
 
@@ -132,6 +127,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 try {
     $decoded = requireAuth();
+    requireManager($decoded); // roster with phone numbers and who is on the road: Owner / Mitra only (A3-033)
 
     $conn       = DB::conn();
     $schema     = DB_SCHEMA;
@@ -172,14 +168,16 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/abang/status.php',
         'method'          => $method ?? '',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

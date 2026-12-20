@@ -4,12 +4,9 @@
 
 require_once __DIR__ . '/notification.php';
 
-/** "62812…" / "0812…" / "+62 812…" -> "62812…", or null when it isn't a plausible number. */
+/** "62812…" / "0812…" / "+62 812…" -> "62812…", or null when it isn't a plausible number. Same helper as waDigits() in notification.php. */
 function waRecapDigits($raw): ?string {
-    $d = preg_replace('/\D/', '', (string)$raw);
-    if ($d === '') return null;
-    if (str_starts_with($d, '0')) $d = '62' . substr($d, 1);
-    return preg_match('/^62\d{8,13}$/', $d) ? $d : null;
+    return waDigits($raw);
 }
 
 /** Pure: the message text from the day's figures. */
@@ -18,7 +15,7 @@ function waRecapMessage(string $outletName, string $date, array $f): string {
     $lines = [
         "Halo! 👋",
         "",
-        "Rekap harian *{$outletName}* · {$date}",
+        "Rekap harian *" . waText($outletName) . "* · {$date}",
         "",
         "*Omzet:* " . $rp($f['omzet']),
         "*Transaksi:* {$f['transactions']}",
@@ -29,7 +26,7 @@ function waRecapMessage(string $outletName, string $date, array $f): string {
         $lines[] = "*vs minggu lalu:* " . ($diff >= 0 ? '+' : '-') . $rp(abs($diff));
     }
     if (!empty($f['top'])) {
-        $lines[] = "*Menu terlaris:* " . implode(', ', array_map(fn($t) => "{$t['name']} ({$t['cups']})", $f['top']));
+        $lines[] = "*Menu terlaris:* " . implode(', ', array_map(fn($t) => waText($t['name']) . " ({$t['cups']})", $f['top']));
     }
     $lines[] = "";
     $lines[] = "Detail lengkap ada di *Dashboard Raki*. Terima kasih! ☕";

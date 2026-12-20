@@ -10,11 +10,6 @@ require_once '../log.php';
 // Cups per hour for the date and for the same weekday a week earlier (Jam Ramai).
 // -> [{ hour, cups_today, cups_compare }] for every hour 0..23.
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function cupsByHour(mysqli $conn, string $schema, string $companyId, string $date): array {
     $stmt = $conn->prepare("SELECT HOUR(t.created_at) AS h, COALESCE(SUM(td.quantity), 0) AS cups
         FROM {$schema}.transaction t
@@ -34,6 +29,7 @@ function cupsByHour(mysqli $conn, string $schema, string $companyId, string $dat
 
 try {
     $decoded = requireAuth();
+    requireManager($decoded); // the dashboard is for Owner / Mitra; a till (Outlet, Abang) has no business reading outlet-wide figures (A3-012)
     $conn = DB::conn();
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -57,13 +53,15 @@ try {
     }
 
     jsonResponse(200, 'Hourly cups fetched', $rows);
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError(DB::conn(), [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/dashboard/hourly.php',
         'method'        => $_SERVER['REQUEST_METHOD'] ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
     ]);
     jsonResponse(500, 'Internal Server Error');
 }

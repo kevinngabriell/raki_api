@@ -31,14 +31,7 @@ if ($isHttp) {
         exit;
     }
 
-    $cronSecret = $_ENV['CRON_SECRET'] ?? '';
-    $provided   = $_GET['secret'] ?? '';
-
-    if (empty($cronSecret) || !hash_equals($cronSecret, (string)$provided)) {
-        http_response_code(403);
-        echo json_encode(['status_code' => 403, 'status_message' => 'Forbidden.']);
-        exit;
-    }
+    requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
 }
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
@@ -48,7 +41,7 @@ date_default_timezone_set('Asia/Jakarta');
 $now    = new DateTime('now', new DateTimeZone('Asia/Jakarta'));
 $conn   = DB::conn();
 $schema = DB_SCHEMA;
-$appId  = '06660e87-37e7-491b-92c3-c772130eb57c';
+$appId  = ACCOUNT_RAKI_APP_ID;
 
 if ($isCli) {
     echo '[' . $now->format('Y-m-d H:i:s') . '] Weekly report cron started' . PHP_EOL;
@@ -78,12 +71,11 @@ $sql = "SELECT
             au.email,
             au.company_id
         FROM {$coreSchema}.app_user au
-        JOIN {$coreSchema}.app_role ar ON ar.app_role_id = au.app_role_id
         WHERE au.app_id          = ?
           AND au.company_id      IS NOT NULL
           AND au.email           IS NOT NULL
           AND au.email           != ''
-          AND LOWER(ar.role_name) LIKE '%owner%'
+          AND au.app_role_id     = '" . ACCESS_ROLE_OWNER . "'
         ORDER BY au.company_id";
 
 $stmt = $conn->prepare($sql);

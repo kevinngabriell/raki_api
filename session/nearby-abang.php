@@ -6,11 +6,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 // A2-010: this endpoint is customer-facing (no login), so it must not identify anybody. The driver is shown as
 // "Abang" plus a short code that is stable for one session but cannot be traced back to a phone number or username,
 // positions are rounded to ~110 m, and only sessions that reported a position in the last NEARBY_FRESH_MINUTES appear.
@@ -168,13 +163,15 @@ try {
 
     getNearbyAbang($conn, $schema, $lat, $lng, $radius);
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn ?? DB::conn(), [
         'error_level'     => 'error',
         'http_status'     => 500,
         'endpoint'        => '/session/nearby-abang.php',
         'method'          => $method ?? 'GET',
         'error_message'   => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

@@ -234,9 +234,9 @@ $parsed = promoParseCartLines([['menu_id' => 'a', 'package_id' => 'p', 'quantity
 check('cart: package_id wins over menu_id, like createTransaction', $parsed['lines'][0]['menu_id'], null);
 check('cart: numeric strings are cast', [$parsed['lines'][0]['quantity'], $parsed['lines'][0]['unit_price']], [2, 5000]);
 
-check('Owner may manage promos', promoIsManagerRole('Owner'), true);
-check('Outlet may not manage promos', promoIsManagerRole('Outlet'), false);
-check('Abang may not manage promos', promoIsManagerRole('Abang'), false);
+check('Owner may manage promos', promoIsManagerRole(ACCESS_ROLE_OWNER), true);
+check('Outlet may not manage promos', promoIsManagerRole(ACCESS_ROLE_OUTLET), false);
+check('Abang may not manage promos', promoIsManagerRole(ACCESS_ROLE_ABANG), false);
 check('no role may not manage promos', promoIsManagerRole(null), false);
 
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";

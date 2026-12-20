@@ -8,19 +8,18 @@ require_once '../notification/notification.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
 
-const RAKI_APP_ID = '06660e87-37e7-491b-92c3-c772130eb57c';
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_REQUESTS_PER_IP = 10;      // OTP requests per IP per hour
 const OTP_VERIFY_FAILS_PER_PHONE = 10; // wrong codes per phone number per 15 minutes (spans several OTPs)
 const OTP_VERIFY_FAILS_PER_IP = 30;
 
-function createOTP($conn, $input)
+function createOTP($conn, array $input)
 {
     $conn = DB::conn();
-    $appId = RAKI_APP_ID;
+    $appId = ACCOUNT_RAKI_APP_ID;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $phone_number = is_array($input) ? ($input['phone_number'] ?? null) : null;
+    $phone_number = $input['phone_number'] ?? null;
 
     // A1-004: every request costs a WhatsApp message, so cap them per IP (the per-number cooldown below stays).
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('otp_request_ip', getUserIP()), OTP_REQUESTS_PER_IP, 3600));
@@ -71,71 +70,43 @@ function createOTP($conn, $input)
         jsonResponse(403, $blockedMessage);
     }
 
-    $stmt = $conn->prepare("SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS diff_seconds
-                            FROM {$coreSchema}.otp_codes
-                            WHERE identifier = ? AND purpose = 'login'
-                            ORDER BY created_at DESC LIMIT 1");
-    $stmt->bind_param('s', $identifier);
-    $stmt->execute();
-    $rate_limit_result = $stmt->get_result();
-    $stmt->close();
-
-    if ($rate_limit_result && $rate_limit_result->num_rows === 1) {
-        $row = $rate_limit_result->fetch_assoc();
-        $diff = (int)$row['diff_seconds'];
-
-        if ($diff < 180) {
-            jsonResponse(429, 'Please wait 2–3 minutes before requesting a new OTP');
-        }
-    }
-
+    // Per-number 24 h cap (WhatsApp cost). Checked before the insert; the 180 s cooldown below is the atomic part.
     $stmt = $conn->prepare("SELECT COUNT(*) AS total_requests
                             FROM {$coreSchema}.otp_codes
                             WHERE identifier = ? AND purpose = 'login'
                             AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)");
     $stmt->bind_param('s', $identifier);
     $stmt->execute();
-    $lock_check_result = $stmt->get_result();
+    $lockData = $stmt->get_result()->fetch_assoc();
     $stmt->close();
-
-    if ($lock_check_result) {
-        $lockData = $lock_check_result->fetch_assoc();
-
-        if ((int)$lockData['total_requests'] >= 10) {
-            jsonResponse(423, 'Your account is temporarily locked due to too many OTP requests');
-        }
+    if ((int)($lockData['total_requests'] ?? 0) >= 10) {
+        jsonResponse(423, 'Your account is temporarily locked due to too many OTP requests');
     }
 
-    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE identifier = ? AND purpose = 'login' AND used_at IS NULL");
-    $stmt->bind_param('s', $identifier);
-    $stmt->execute();
-    $stmt->close();
-
-    $otp       = str_pad(random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-    $otp_id    = uniqid('otp_');
+    $otp       = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+    $otp_id    = 'otp_' . bin2hex(random_bytes(10));
     $expire_at = date('Y-m-d H:i:s', time() + 5 * 60);
     $purpose   = 'login';
 
-    $otpHash   = otpHash($otp);
-    $channel   = 'whatsapp';
-    $ip        = $_SERVER['REMOTE_ADDR'] ?? null;
-
-    $stmt = $conn->prepare("INSERT INTO {$coreSchema}.otp_codes (otp_id, identity_id, identifier, channel, purpose, otp_hash, expire_at, attempt_count, max_attempts, ip_address, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NOW())");
+    $otpHash     = otpHash($otp);
+    $channel     = 'whatsapp';
+    $ip          = getUserIP();
     $maxAttempts = OTP_MAX_ATTEMPTS;
-    $stmt->bind_param('sssssssis', $otp_id, $identityId, $identifier, $channel, $purpose, $otpHash, $expire_at, $maxAttempts, $ip);
+    $cooldown    = 180;
 
-    if (!$stmt->execute()) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/account/otp.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create OTP',
-            'user_identifier' => $username,
-        ]);
-        jsonResponse(500, 'Failed to create OTP');
-    }
+    // Cooldown check and insert in ONE statement: two parallel requests cannot both pass it (A1-012). The previous code
+    // read the last OTP first and inserted later, so a burst slipped through and each request cost a WhatsApp message.
+    $stmt = $conn->prepare("INSERT INTO {$coreSchema}.otp_codes (otp_id, identity_id, identifier, channel, purpose, otp_hash, expire_at, attempt_count, max_attempts, ip_address, created_at)
+                            SELECT ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NOW() FROM DUAL
+                            WHERE NOT EXISTS (SELECT 1 FROM {$coreSchema}.otp_codes
+                                              WHERE identifier = ? AND purpose = 'login' AND created_at > DATE_SUB(NOW(), INTERVAL ? SECOND))");
+    $stmt->bind_param('sssssssissi', $otp_id, $identityId, $identifier, $channel, $purpose, $otpHash, $expire_at, $maxAttempts, $ip, $identifier, $cooldown);
+    $stmt->execute();
+    $created = $stmt->affected_rows === 1;
     $stmt->close();
+    if (!$created) {
+        jsonResponse(429, 'Please wait 2–3 minutes before requesting a new OTP');
+    }
 
     $text = "Kode otp Login RAKI Anda: $otp\nBerlaku selama 5 menit.";
     $waResult = sendWhatsAppText($picContact, $text);
@@ -159,6 +130,13 @@ function createOTP($conn, $input)
         jsonResponse(502, 'Failed to send the OTP over WhatsApp', ['reason' => 'wa_failed']);
     }
 
+    // Only now that the new code really left, retire the older ones. Doing it before the send let anybody who could request an
+    // OTP for your number cancel the code you had just received (A1-012).
+    $stmt = $conn->prepare("UPDATE {$coreSchema}.otp_codes SET used_at = NOW() WHERE identifier = ? AND purpose = 'login' AND used_at IS NULL AND otp_id <> ?");
+    $stmt->bind_param('ss', $identifier, $otp_id);
+    $stmt->execute();
+    $stmt->close();
+
     jsonResponse(200, 'OTP sent', [
         'phone_number' => $picContact,   // the number the caller just sent, as stored; never gateway data
         'expire_at'    => $expire_at,
@@ -166,14 +144,14 @@ function createOTP($conn, $input)
     ]);
 }
 
-function validateOTP($conn, $input)
+function validateOTP($conn, array $input)
 {
     $conn = DB::conn();
-    $appId = RAKI_APP_ID;
+    $appId = ACCOUNT_RAKI_APP_ID;
     $coreSchema = MOVIRA_CORE_SCHEMA;
 
-    $phone_number = is_array($input) ? ($input['phone_number'] ?? null) : null;
-    $otp          = is_array($input) ? ($input['otp'] ?? null) : null;
+    $phone_number = $input['phone_number'] ?? null;
+    $otp          = $input['otp'] ?? null;
 
     if (!$phone_number || !$otp || !is_string($phone_number) || !is_scalar($otp)) {
         jsonResponse(400, 'Phone number and OTP are required');
@@ -193,7 +171,7 @@ function validateOTP($conn, $input)
         ));
     };
 
-    $stmt = $conn->prepare("SELECT username, company_id, app_role_id, account_status, phone_number, phone_e164
+    $stmt = $conn->prepare("SELECT user_id, username, company_id, app_role_id, account_status, phone_number, phone_e164
                             FROM {$coreSchema}.app_user
                             WHERE phone_number = ? AND app_id = ?
                             LIMIT 1");
@@ -277,7 +255,7 @@ function validateOTP($conn, $input)
     }
 
     // A1-008: same 8-hour token as login.php (it used to be 30 days); the app keeps the session alive through refresh.php.
-    [$jwt, $payload] = authIssueToken($username, $company_id, $role);
+    [$jwt, $payload] = authIssueToken($username, $company_id, $role, null, $user['user_id']);
     $expirationTime = $payload['exp'];
 
     RequestLogger::setActor([
@@ -292,39 +270,13 @@ function validateOTP($conn, $input)
     ], null, 200, 'Login successful');
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
+switch ($_SERVER['REQUEST_METHOD']) {
+    case 'POST':
+        createOTP(DB::conn(), readJsonBody());
+        break;
+    case 'PUT':
+        validateOTP(DB::conn(), readJsonBody());
+        break;
+    default:
+        jsonResponse(405, 'Method Not Allowed');
 }
-
-try {
-    $method = $_SERVER['REQUEST_METHOD'];
-
-    switch ($method) {
-        case 'POST':
-            $input = json_decode(file_get_contents('php://input'), true);
-            createOTP(DB::conn(), $input);
-            break;
-        case 'PUT':
-            $input = json_decode(file_get_contents('php://input'), true);
-            validateOTP(DB::conn(), $input);
-            break;
-        default:
-            jsonResponse(405, 'Method Not Allowed');
-            break;
-    }
-} catch (Exception $e) {
-    $conn = DB::conn();
-
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/otp.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-    ]);
-
-    jsonResponse(500, 'Internal Server Error');
-}
-
-?>

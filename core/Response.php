@@ -19,6 +19,7 @@ final class Response
 
         self::emit([
             'success' => false,
+            'message' => $message,
             'data'    => null,
             'meta'    => null,
             'error'   => [
@@ -77,12 +78,15 @@ final class Response
 
     private static function emit(array $body, int $httpCode): never
     {
-        RequestLogger::setOutcome($httpCode);
+        $err = $body['error'] ?? null;
+        RequestLogger::setOutcome($httpCode, is_array($err) ? ($err['code'] ?? null) : null, is_array($err) ? ($err['message'] ?? null) : null);
 
         if (!headers_sent()) {
             http_response_code($httpCode);
             header('Content-Type: application/json; charset=utf-8');
             header('X-Content-Type-Options: nosniff');
+            // Responses carry tokens and personal data: never let a proxy or the browser cache them (A1-038).
+            header('Cache-Control: no-store');
             header('X-Request-ID: ' . RequestLogger::requestId());
         }
 

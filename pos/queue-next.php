@@ -43,11 +43,6 @@ function getNextQueueNumber($conn, $schema, $company_id, $username){
     ]);
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 $decoded = requireAuth();
 
 try {
@@ -82,13 +77,15 @@ try {
             jsonResponse(405, 'Method Not Allowed');
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn ?? null, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/pos/queue-next.php',
         'method'        => $_SERVER['REQUEST_METHOD'] ?? null,
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $decoded->username ?? null,
         'company_id'      => $decoded->company_id ?? null,
     ]);

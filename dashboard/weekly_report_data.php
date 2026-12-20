@@ -86,7 +86,7 @@ function fetchCashierPerformance($conn, $schema, string $start, string $end, $co
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $op  = $isExclude ? '!=' : '=';
     $sql = "SELECT
-                t.created_by,
+                COALESCE(t.created_for, t.created_by) AS created_by, -- a bundle counts for the abang it was recorded for
                 t.company_id,
                 ac.company_name,
                 COUNT(t.transaction_id)            AS trx_count,
@@ -95,7 +95,7 @@ function fetchCashierPerformance($conn, $schema, string $start, string $end, $co
             JOIN {$coreSchema}.app_company ac ON ac.company_id = t.company_id
             WHERE t.transaction_date BETWEEN ? AND ?
               AND t.company_id {$op} ?
-            GROUP BY t.created_by, t.company_id, ac.company_name
+            GROUP BY COALESCE(t.created_for, t.created_by), t.company_id, ac.company_name
             ORDER BY total_revenue DESC";
 
     $stmt = $conn->prepare($sql);
@@ -184,7 +184,7 @@ function weeklyReportAuthorize(mysqli $conn, object $decoded, ?string $company_i
 }
 
 function buildWeeklyReportData($conn, $schema, $company_id, $start_date, $end_date): array {
-    $excludedCompanyId = 'company691b31b41ea7b';
+    $excludedCompanyId = ACCESS_DEV_COMPANY_ID;
 
     if (empty($start_date) || empty($end_date)) {
         $today      = new DateTime('now', new DateTimeZone('Asia/Jakarta'));

@@ -7,7 +7,8 @@ require_once '../config.php';
 require_once '../log.php';
 
 function getAllCompany($conn){
-    $stmt = $conn->prepare("SELECT company_id, company_name, EXISTS (SELECT 1 FROM app_user u WHERE u.company_id = app_company.company_id AND u.app_role_id = '" . ACCESS_ROLE_MITRA . "') AS is_mitra FROM app_company WHERE app_id = '06660e87-37e7-491b-92c3-c772130eb57c' AND company_id != 'company691b31b41ea7b' AND status = 'active'");
+    $core = MOVIRA_CORE_SCHEMA;
+    $stmt = $conn->prepare("SELECT company_id, company_name, EXISTS (SELECT 1 FROM {$core}.app_user u WHERE u.company_id = c.company_id AND u.app_id = c.app_id AND u.app_role_id = '" . ACCESS_ROLE_MITRA . "') AS is_mitra FROM {$core}.app_company c WHERE c.app_id = '" . ACCOUNT_RAKI_APP_ID . "' AND c.company_id != '" . ACCESS_DEV_COMPANY_ID . "' AND c.status = 'active' ORDER BY c.company_name");
 
     if (!$stmt) {
         logApiError($conn, [
@@ -44,13 +45,9 @@ function getAllCompany($conn){
     }
 }
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 try {
     $decoded = requireAuth();
+    requireOwner($decoded); // the list of ALL outlets: Owner only; a Mitra reads its own via account/company.php (A3-012)
 
     $conn = DB::conn();
 
@@ -74,15 +71,17 @@ try {
             break;
     }
 
-} catch (Exception $e){
+} catch (Throwable $e){
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/dashboard/company.php',
         'method'        => '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => null,
         'company_id'      => null,
     ]);

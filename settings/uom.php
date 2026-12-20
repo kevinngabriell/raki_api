@@ -6,11 +6,6 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    http_response_code(200);
-    exit();
-}
-
 function createUOM($conn, $schema, $input, $token_username) {
     if (!isset($input['uom_name'])) {
         logApiError($conn, [
@@ -51,7 +46,7 @@ function createUOM($conn, $schema, $input, $token_username) {
     }
     $stmt->close();
 
-    $uomID = "uom" . uniqid();
+    $uomID = "uom" . bin2hex(random_bytes(8));
 
     $stmt = $conn->prepare("INSERT INTO {$schema}.unit_of_measurement (uom_id, uom_name, created_by, created_at) VALUES (?, ?, ?, ?)");
     if (!$stmt) {
@@ -90,6 +85,7 @@ function createUOM($conn, $schema, $input, $token_username) {
 function getAllUOM($conn, $schema, $params, $page = 1, $limit = 10) {
     $page = (int)$page;
     $limit = pageLimit($limit);
+    $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
     $search = '%' . ($params ?? '') . '%';
 
@@ -104,7 +100,7 @@ function getAllUOM($conn, $schema, $params, $page = 1, $limit = 10) {
     $total = (int)$totalRow['total'];
     $stmt->close();
 
-    $query = "SELECT uom_id, uom_name FROM {$schema}.unit_of_measurement WHERE uom_name LIKE ? LIMIT ? OFFSET ?";
+    $query = "SELECT uom_id, uom_name FROM {$schema}.unit_of_measurement WHERE uom_name LIKE ? ORDER BY uom_name, uom_id LIMIT ? OFFSET ?";
     $stmt = $conn->prepare($query);
     if (!$stmt) {
         jsonResponse(500, 'Database query error');
@@ -325,15 +321,17 @@ try {
             break;
     }
 
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $conn = DB::conn();
 
+    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
     logApiError($conn, [
         'error_level'   => 'error',
         'http_status'   => 500,
         'endpoint'      => '/settings/uom.php',
         'method'        => $method ?? '',
         'error_message' => $e->getMessage(),
+        'exception'     => $e,
         'user_identifier' => $token_username ?? null,
         'company_id'      => null,
     ]);
