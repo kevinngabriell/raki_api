@@ -11,8 +11,12 @@ Indeks untuk query panas dicek langsung di skema produksi (2026-12-20, read-only
 
 | Skema target | Migrasi |
 |---|---|
-| `movira_core` | `001_log_request.sql`, `013_session_revocation.sql`, `010_company_code.sql`, `012_mitra_pending_outlet.sql` |
+| `movira_core` | `001_log_request.sql`, `013_session_revocation.sql`, `010_company_code.sql`, `012_mitra_pending_outlet.sql`, `020_audit_log_movira.sql` |
 | `raki` | `002`–`009`, `010_pos_offline_sync.sql`, `011`, `014_auth_throttle.sql`, `015_audit_and_quarantine.sql`, `016_audit_log_and_idempotency.sql`, dan yang lebih baru |
+
+**`021_transaction_refund_item.sql`** (refund per item, setelah 019) juga harus dijalankan sebelum deploy: query cup, bonus, dan stok membaca tabelnya.
+
+**`019_transaction_void_refund.sql` harus dijalankan sebelum deploy kode void/refund**: query laporan memakai kolom `transaction.status`, jadi kode baru tanpa migrasi ini error. Kode lama tetap jalan setelah migrasi.
 
 Cek header tiap file untuk skema yang tepat. Kode dirancang tetap jalan (fitur terkait dilewati dan dicatat di error log) bila migrasi
 tambahan belum dijalankan, kecuali `015` (hapus transaksi sengaja ditolak tanpa tabel audit).

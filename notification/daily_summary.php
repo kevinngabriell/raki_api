@@ -28,23 +28,13 @@ if ($isHttp) {
     requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        http_response_code(405);
-        echo json_encode([
-            'status_code'    => 405,
-            'status_message' => 'Method not allowed. Use GET.',
-        ]);
-        exit;
+        jsonResponse(405, 'Method not allowed. Use GET.');
     }
 
     $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
 
     if (!$isDebug && $hour !== 23) {
-        http_response_code(403);
-        echo json_encode([
-            'status_code'    => 403,
-            'status_message' => 'Daily summary can only be sent at 23:00 WIB.',
-        ]);
-        exit;
+        jsonResponse(403, 'Daily summary can only be sent at 23:00 WIB.');
     }
 }
 
@@ -66,9 +56,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
 
     $stmt = $conn->prepare("SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?");
     if (!$stmt) {
-        http_response_code(500);
-        echo json_encode(['status_code' => 500, 'status_message' => 'Database error: unable to prepare company query.']);
-        exit;
+        jsonResponse(500, 'Database error: unable to prepare company query.');
     }
     $stmt->bind_param('s', $companyId);
     $stmt->execute();
@@ -76,9 +64,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
     $stmt->close();
 
     if (!$row || empty($row['pic_contact'])) {
-        http_response_code(404);
-        echo json_encode(['status_code' => 404, 'status_message' => 'PIC WhatsApp number not found for this company_id.']);
-        exit;
+        jsonResponse(404, 'PIC WhatsApp number not found for this company_id.');
     }
 
     $targets[] = [
@@ -94,8 +80,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
         if ($isCli) {
             echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR: {$msg}\n";
         } else {
-            http_response_code(500);
-            echo json_encode(['status_code' => 500, 'status_message' => $msg]);
+            jsonResponse(500, $msg);
         }
         exit;
     }
@@ -118,8 +103,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
         if ($isCli) {
             echo "[" . $now->format('Y-m-d H:i:s') . "] WARNING: {$msg}\n";
         } else {
-            http_response_code(404);
-            echo json_encode(['status_code' => 404, 'status_message' => $msg]);
+            jsonResponse(404, $msg);
         }
         exit;
     }
@@ -148,6 +132,7 @@ foreach ($targets as $target) {
             SUM(t.total_amount)      AS total_amount
         FROM {$schema}.transaction t
         WHERE t.company_id = ?
+          AND t.status = 'completed'
           AND t.transaction_date = ?
           AND EXISTS (
               SELECT 1 FROM {$schema}.transaction_detail td
@@ -189,6 +174,19 @@ foreach ($targets as $target) {
         $totalAmountAll += (int) $row['total_amount'];
     }
     $stmtDaily->close();
+
+    // Refunds made today reduce what the seller of that sale sold (A2-029).
+    $stmtRf = $conn->prepare("SELECT t.created_by, SUM(r.amount) AS amt FROM {$schema}.transaction_refund r JOIN {$schema}.transaction t ON t.transaction_id = r.transaction_id
+        WHERE r.company_id = ? AND r.refund_date = ? GROUP BY t.created_by");
+    $stmtRf->bind_param('ss', $companyId, $today);
+    $stmtRf->execute();
+    foreach ($stmtRf->get_result() as $rf) {
+        foreach ($rows as &$dr) {
+            if ($dr['created_by'] === $rf['created_by']) { $dr['total_amount'] = (int)$dr['total_amount'] - (int)$rf['amt']; $totalAmountAll -= (int)$rf['amt']; break; }
+        }
+        unset($dr);
+    }
+    $stmtRf->close();
 
     // Skip sending if no transactions today
     if (empty($rows)) {
@@ -253,13 +251,7 @@ if ($isCli) {
         ? 'Daily summary processed. Check per-company results.'
         : 'Failed to send daily summary for all companies.';
 
-    http_response_code($statusCode);
-    echo json_encode([
-        'status_code'    => $statusCode,
-        'status_message' => $statusMessage,
-        'date'           => $today,
-        'results'        => $results,
-    ]);
+    jsonResponse($statusCode, $statusMessage, ['date' => $today, 'results' => $results]);
 }
 
 exit;

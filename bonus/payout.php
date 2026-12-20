@@ -12,7 +12,7 @@ require_once '../log.php';
 
 function payoutDate($v, string $field): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$v);
-    if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$field harus berformat YYYY-MM-DD");
+    if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(422, "$field harus berformat YYYY-MM-DD");
     return $v;
 }
 
@@ -25,7 +25,7 @@ function bonusPayoutAmount($v): ?int {
 
 function payoutMonday($v, string $field): string {
     $v = payoutDate($v, $field);
-    if ((new DateTime($v))->format('N') !== '1') jsonResponse(400, "$field harus hari Senin (awal minggu bonus)");
+    if ((new DateTime($v))->format('N') !== '1') jsonResponse(422, "$field harus hari Senin (awal minggu bonus)");
     return $v;
 }
 
@@ -57,7 +57,7 @@ try {
             $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
             $paidOn = payoutDate($input['paid_on'] ?? date('Y-m-d'), 'paid_on');
             $items = $input['items'] ?? null;
-            if (!is_array($items) || !$items || count($items) > 200) jsonResponse(400, 'items (array, 1-200) is required');
+            if (!is_array($items) || !$items || count($items) > 200) jsonResponse(422, 'items (array, 1-200) is required');
 
             // Only abang of this outlet can be paid.
             $core = MOVIRA_CORE_SCHEMA;
@@ -70,11 +70,11 @@ try {
 
             $clean = [];
             foreach ($items as $i => $it) {
-                if (!is_array($it)) jsonResponse(400, "items[$i] tidak valid");
+                if (!is_array($it)) jsonResponse(422, "items[$i] tidak valid");
                 $u = is_string($it['username'] ?? null) ? $it['username'] : '';
-                if (!in_array($u, $abangs, true)) jsonResponse(400, "items[$i]: $u bukan abang outlet ini");
+                if (!in_array($u, $abangs, true)) jsonResponse(422, "items[$i]: $u bukan abang outlet ini");
                 $amount = bonusPayoutAmount($it['amount'] ?? null);
-                if ($amount === null) jsonResponse(400, "items[$i]: amount harus bilangan bulat >= 0");
+                if ($amount === null) jsonResponse(422, "items[$i]: amount harus bilangan bulat >= 0");
                 $clean[] = [$u, payoutMonday($it['week_start'] ?? null, "items[$i].week_start"), $amount];
             }
 
@@ -105,7 +105,7 @@ try {
             $companyId = requireCompanyAccess($conn, $decoded, $_GET['company_id'] ?? null);
             $username = trim((string)($_GET['username'] ?? ''));
             $week = payoutMonday($_GET['week_start'] ?? null, 'week_start');
-            if ($username === '') jsonResponse(400, 'username wajib diisi');
+            if ($username === '') jsonResponse(422, 'username wajib diisi');
             // Keep what was undone: who paid it, how much, and who took it back (A3-023).
             $stmt = $conn->prepare("SELECT amount, paid_on, paid_by FROM {$schema}.bonus_payout WHERE company_id = ? AND username = ? AND week_start = ?");
             $stmt->bind_param('sss', $companyId, $username, $week);

@@ -60,13 +60,13 @@ function createOrderTransaction($conn, $schema, $input, $username){
         !is_array($input['items']) ||
         count($input['items']) === 0
     ) {
-        jsonResponse(400, 'Invalid payload. Require from_company_id, to_company_id and non-empty items array.');
+        jsonResponse(422, 'Invalid payload. Require from_company_id, to_company_id and non-empty items array.');
     }
 
     $from_company_id = $input['from_company_id'];
     $to_company_id   = $input['to_company_id'];
     if (!is_string($from_company_id) || !is_string($to_company_id)) {
-        jsonResponse(400, 'from_company_id dan to_company_id harus berupa teks');
+        jsonResponse(422, 'from_company_id dan to_company_id harus berupa teks');
     }
     // A3-006: a driver (Abang) does not place supply orders, and an order is only ever addressed to pusat.
     if (($GLOBALS['decoded']->role ?? '') === ACCESS_ROLE_ABANG) {
@@ -76,13 +76,13 @@ function createOrderTransaction($conn, $schema, $input, $username){
         jsonResponse(403, 'Kamu tidak bisa memesan atas nama outlet ini');
     }
     if ($to_company_id !== accessPusatCompanyId() || $to_company_id === $from_company_id) {
-        jsonResponse(400, 'Order supply hanya bisa ditujukan ke pusat', ['reason' => 'invalid_destination']);
+        jsonResponse(422, 'Order supply hanya bisa ditujukan ke pusat', ['reason' => 'invalid_destination']);
     }
     $notes           = isset($input['notes']) ? $input['notes'] : null;
     $now             = getCurrentDateTimeJakarta();
 
     if (!isset($input['total_amount']) || !is_numeric($input['total_amount'])) {
-        jsonResponse(400, 'total_amount is required and must be numeric');
+        jsonResponse(422, 'total_amount is required and must be numeric');
     }
     $total_amount = (float)$input['total_amount'];
 
@@ -91,7 +91,7 @@ function createOrderTransaction($conn, $schema, $input, $username){
     $prepared_items = [];
     foreach ($items as $idx => $it) {
         if (!isset($it['ingredient_id']) || !isset($it['qty']) || !isset($it['unit_price'])) {
-            jsonResponse(400, "Invalid item at index $idx. Require ingredient_id, qty, unit_price");
+            jsonResponse(422, "Invalid item at index $idx. Require ingredient_id, qty, unit_price");
         }
 
         $ingredient_id = trim($it['ingredient_id']);
@@ -99,10 +99,10 @@ function createOrderTransaction($conn, $schema, $input, $username){
         $unit_price    = $it['unit_price'];
 
         if (!is_numeric($qty) || $qty <= 0) {
-            jsonResponse(400, "Invalid qty at index $idx. Must be numeric and > 0.");
+            jsonResponse(422, "Invalid qty at index $idx. Must be numeric and > 0.");
         }
         if (!is_numeric($unit_price) || $unit_price < 0) {
-            jsonResponse(400, "Invalid unit_price at index $idx. Must be numeric and >= 0.");
+            jsonResponse(422, "Invalid unit_price at index $idx. Must be numeric and >= 0.");
         }
 
         // The price is fixed at order time from the catalog (H2); a bahan that is nonaktif cannot be ordered.
@@ -115,12 +115,12 @@ function createOrderTransaction($conn, $schema, $input, $username){
             jsonResponse(404, "Bahan tidak ditemukan (index $idx)");
         }
         if ((int)$ing['is_active'] !== 1) {
-            jsonResponse(400, "Bahan nonaktif tidak bisa dipesan (index $idx)");
+            jsonResponse(422, "Bahan nonaktif tidak bisa dipesan (index $idx)");
         }
 
         // The price comes from the catalog. A bahan without a catalog price is refused, not priced by whatever the client sent (A3-039).
         if ($ing['price'] === null) {
-            jsonResponse(400, "Bahan belum punya harga di katalog (index $idx)", ['reason' => 'no_catalog_price']);
+            jsonResponse(422, "Bahan belum punya harga di katalog (index $idx)", ['reason' => 'no_catalog_price']);
         }
         $prepared_items[] = [
             'ingredient_id' => $ingredient_id,
@@ -463,7 +463,7 @@ function getSupplyOrders($conn, $schema, $page = 1, $limit = 10){
 
 function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     if (!$input || !isset($input['supply_order_id']) || !isset($input['status'])) {
-        jsonResponse(400, 'Missing required fields (supply_order_id, status)');
+        jsonResponse(422, 'Missing required fields (supply_order_id, status)');
     }
 
     $allowedStatuses = [
@@ -484,13 +484,13 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
 
     if ($status === 'shipped') {
         if (!$has_shipping_cost_input || $input['shipping_cost'] === '') {
-            jsonResponse(400, 'Missing shipping_cost for shipped status');
+            jsonResponse(422, 'Missing shipping_cost for shipped status');
         }
     }
 
     if ($has_shipping_cost_input && $input['shipping_cost'] !== '') {
         if (!is_numeric($input['shipping_cost']) || (float)$input['shipping_cost'] < 0) {
-            jsonResponse(400, 'Invalid shipping_cost. Must be numeric and >= 0.');
+            jsonResponse(422, 'Invalid shipping_cost. Must be numeric and >= 0.');
         }
         $shipping_cost_val = (int)$input['shipping_cost'];
     }
@@ -507,7 +507,7 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     }
 
     if (!in_array($status, $allowedStatuses, true)) {
-        jsonResponse(400, 'Invalid status value');
+        jsonResponse(422, 'Invalid status value');
     }
 
     $now = getCurrentDateTimeJakarta();
@@ -534,7 +534,7 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     }
     $reason = isset($input['reason']) ? mb_substr(trim((string)$input['reason']), 0, 500) : '';
     if (in_array($status, ['rejected', 'cancelled'], true) && $reason === '') {
-        jsonResponse(400, 'Alasan wajib diisi untuk menolak atau membatalkan order');
+        jsonResponse(422, 'Alasan wajib diisi untuk menolak atau membatalkan order');
     }
 
     $setParts = [];

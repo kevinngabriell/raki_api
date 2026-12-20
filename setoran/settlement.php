@@ -22,24 +22,24 @@ try {
     $companyId = requireCompanyAccess($conn, $decoded, $_POST['company_id'] ?? null);
     $date = (string)($_POST['date'] ?? '');
     $d = DateTime::createFromFormat('Y-m-d', $date);
-    if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(400, 'date harus berformat YYYY-MM-DD');
+    if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(422, 'date harus berformat YYYY-MM-DD');
     $kind = (string)($_POST['kind'] ?? '');
-    if (!in_array($kind, ['qris', 'edc'], true)) jsonResponse(400, 'kind must be qris or edc');
+    if (!in_array($kind, ['qris', 'edc'], true)) jsonResponse(422, 'kind must be qris or edc');
 
     $file = $_FILES['file'] ?? null;
-    if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) jsonResponse(400, 'File settlement wajib diunggah');
-    if ($file['size'] > SETORAN_MAX_FILE_BYTES) jsonResponse(400, 'File maksimal 2 MB');
+    if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) jsonResponse(422, 'File settlement wajib diunggah');
+    if ($file['size'] > SETORAN_MAX_FILE_BYTES) jsonResponse(422, 'File maksimal 2 MB');
     $name = basename((string)$file['name']);
     if (preg_match('/\.xlsx$/i', $name)) {
         $parsed = setoranParseXlsx($file['tmp_name']);
     } elseif (preg_match('/\.(csv|txt)$/i', $name)) {
         $parsed = setoranParseCsv($file['tmp_name']);
     } else {
-        jsonResponse(400, 'Format file tidak didukung. Unggah CSV atau Excel (.xlsx). File .xls lama: simpan ulang sebagai .xlsx atau CSV.');
+        jsonResponse(422, 'Format file tidak didukung. Unggah CSV atau Excel (.xlsx). File .xls lama: simpan ulang sebagai .xlsx atau CSV.');
     }
-    if (isset($parsed['error'])) jsonResponse(400, $parsed['error']);
+    if (isset($parsed['error'])) jsonResponse(422, $parsed['error']);
     $rows = $parsed['rows'];
-    if (count($rows) > SETORAN_MAX_ROWS) jsonResponse(400, 'File terlalu panjang (maksimal ' . SETORAN_MAX_ROWS . ' baris)');
+    if (count($rows) > SETORAN_MAX_ROWS) jsonResponse(422, 'File terlalu panjang (maksimal ' . SETORAN_MAX_ROWS . ' baris)');
 
     $id = 'set' . bin2hex(random_bytes(8));
     $by = $decoded->username;

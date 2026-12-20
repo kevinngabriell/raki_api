@@ -21,15 +21,15 @@ try {
 
     $in = !empty($_POST) ? $_POST : (json_decode(file_get_contents('php://input'), true) ?? []);
     $orderId = trim((string)($in['supply_order_id'] ?? ''));
-    if ($orderId === '') jsonResponse(400, 'supply_order_id wajib diisi');
+    if ($orderId === '') jsonResponse(422, 'supply_order_id wajib diisi');
     $amount = $in['amount'] ?? null;
-    if (!is_numeric($amount) || (int)$amount <= 0) jsonResponse(400, 'amount harus lebih dari 0');
+    if (!is_numeric($amount) || (int)$amount <= 0) jsonResponse(422, 'amount harus lebih dari 0');
     $amount = (int)$amount;
     $paidOn = (string)($in['paid_on'] ?? date('Y-m-d'));
     $d = DateTime::createFromFormat('Y-m-d', $paidOn);
-    if (!$d || $d->format('Y-m-d') !== $paidOn) jsonResponse(400, 'paid_on harus berformat YYYY-MM-DD');
+    if (!$d || $d->format('Y-m-d') !== $paidOn) jsonResponse(422, 'paid_on harus berformat YYYY-MM-DD');
     $method = (string)($in['method'] ?? '');
-    if (!in_array($method, ['tunai', 'transfer'], true)) jsonResponse(400, 'method must be tunai or transfer');
+    if (!in_array($method, ['tunai', 'transfer'], true)) jsonResponse(422, 'method must be tunai or transfer');
 
     $stmt = $conn->prepare("SELECT supply_order_id, from_company_id, to_company_id, status, total_amount, COALESCE(shipping_cost, 0) AS shipping_cost FROM {$schema}.supply_order WHERE supply_order_id = ?");
     $stmt->bind_param('s', $orderId);

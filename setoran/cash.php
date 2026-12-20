@@ -14,13 +14,13 @@ try {
     if ($_SERVER['REQUEST_METHOD'] !== 'PATCH') jsonResponse(405, 'Method Not Allowed');
 
     $input = json_decode(file_get_contents('php://input'), true);
-    if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+    if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
     $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
     $date = (string)($input['date'] ?? '');
     $d = DateTime::createFromFormat('Y-m-d', $date);
-    if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(400, 'date harus berformat YYYY-MM-DD');
+    if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(422, 'date harus berformat YYYY-MM-DD');
     $pointId = trim((string)($input['point_id'] ?? ''));
-    if ($pointId === '') jsonResponse(400, 'point_id wajib diisi');
+    if ($pointId === '') jsonResponse(422, 'point_id wajib diisi');
     // A cash point is "outlet" or an abang of this outlet (the ids setoran/day.php lists). Anything else would leave junk rows (A2-051).
     if ($pointId !== 'outlet') {
         $core = MOVIRA_CORE_SCHEMA;
@@ -31,10 +31,10 @@ try {
         $stmt->execute();
         $isAbang = (bool)$stmt->get_result()->fetch_row();
         $stmt->close();
-        if (!$isAbang) jsonResponse(400, 'point_id tidak dikenal untuk outlet ini');
+        if (!$isAbang) jsonResponse(422, 'point_id tidak dikenal untuk outlet ini');
     }
     $reason = trim((string)($input['reason'] ?? ''));
-    if (mb_strlen($reason) > 500) jsonResponse(400, 'Alasan maksimal 500 karakter');
+    if (mb_strlen($reason) > 500) jsonResponse(422, 'Alasan maksimal 500 karakter');
     $reason = $reason === '' ? null : $reason;
     $by = $decoded->username;
 

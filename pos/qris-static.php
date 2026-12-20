@@ -35,7 +35,7 @@ try {
             // Own outlet by default; another outlet's QR only for someone who manages it (Owner, or its Mitra), not for any till (A2-027).
             $company_id = $_GET['company_id'] ?? ($decoded->company_id ?? null);
             if (!is_string($company_id) || trim($company_id) === '') {
-                jsonResponse(400, 'company_id query parameter is required');
+                jsonResponse(422, 'company_id query parameter is required');
             }
             if ($company_id !== ($decoded->company_id ?? null)) {
                 requireCompanyAccess($conn, $decoded, $company_id);

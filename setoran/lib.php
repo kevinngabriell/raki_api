@@ -240,7 +240,7 @@ function setoranReopen(mysqli $conn, string $schema, string $companyId, string $
 function setoranMatchedTransactions(mysqli $conn, string $schema, string $companyId, string $date): array {
     $stmt = $conn->prepare("SELECT t.transaction_id, tp.payment_method, tp.amount, TIME_FORMAT(IF(t.sell_end IS NOT NULL, CONCAT(t.sell_end, ':00'), TIME(t.created_at)), '%H:%i') AS at
         FROM {$schema}.transaction t JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id
-        WHERE t.company_id = ? AND t.transaction_date = ? AND tp.payment_method IN ('qris', 'qris_midtrans', 'edc_flazz')");
+        WHERE t.company_id = ? AND t.transaction_date = ? AND t.status = 'completed' AND tp.payment_method IN ('qris', 'qris_midtrans', 'edc_flazz')");
     $stmt->bind_param('ss', $companyId, $date);
     $stmt->execute();
     $pays = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);

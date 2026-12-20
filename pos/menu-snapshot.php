@@ -99,7 +99,7 @@ try {
 
     $company_id = isset($_GET['company_id']) && $_GET['company_id'] !== '' ? (string)$_GET['company_id'] : (string)$token_company;
     if ($company_id === '') {
-        jsonResponse(400, 'company_id is required (not found in query or token).');
+        jsonResponse(422, 'company_id is required (not found in query or token).');
     }
     // Same rule as POST /transaction/index.php: other outlets only for an Owner with access to them.
     $actor = (object)['role' => $decoded->role ?? null, 'username' => $token_username, 'company_id' => $token_company];

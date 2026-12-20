@@ -49,7 +49,9 @@ try {
     $scopes = financeScopes($conn, $decoded);
     financeMaterialize($conn, $schema, $scopes, financePeriod($start), financePeriod($end));
 
-    $sales = reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(total_amount), 0) AS omzet, COALESCE(SUM(discount_amount), 0) AS discount FROM {$schema}.transaction WHERE company_id IN ({IN}) AND transaction_date BETWEEN ? AND ? GROUP BY company_id", $outlets, [$start, $end]);
+    $sales = reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(total_amount), 0) AS omzet, COALESCE(SUM(discount_amount), 0) AS discount FROM {$schema}.transaction WHERE company_id IN ({IN}) AND status = 'completed' AND transaction_date BETWEEN ? AND ? GROUP BY company_id", $outlets, [$start, $end]);
+    $refundSql = "SELECT company_id AS c, COALESCE(SUM(amount), 0) AS v FROM {$schema}.transaction_refund WHERE company_id IN ({IN}) AND refund_date BETWEEN ? AND ? GROUP BY company_id";
+    $refunds = reportSums($conn, $refundSql, $outlets, [$start, $end]);
     $supply = reportSums($conn, "SELECT from_company_id AS c, COALESCE(SUM(total_amount + COALESCE(shipping_cost, 0)), 0) AS v FROM {$schema}.supply_order WHERE from_company_id IN ({IN}) AND status = 'completed' AND DATE(completed_at) BETWEEN ? AND ? GROUP BY from_company_id", $outlets, [$start, $end]);
     $bonus = reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(amount), 0) AS v FROM {$schema}.bonus_payout WHERE company_id IN ({IN}) AND paid_on BETWEEN ? AND ? GROUP BY company_id", $outlets, [$start, $end]);
     $expense = reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(amount), 0) AS v FROM {$schema}.finance_expense WHERE company_id IN ({IN}) AND expense_date BETWEEN ? AND ? GROUP BY company_id", $scopes, [$start, $end]);
@@ -67,7 +69,8 @@ try {
     } elseif (accessIsMitra($decoded)) {
         $mitras[$decoded->company_id] = $names[$decoded->company_id] ?? '';
     }
-    $mitraSales = $mitras ? reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(total_amount), 0) AS omzet FROM {$schema}.transaction WHERE company_id IN ({IN}) AND transaction_date BETWEEN ? AND ? GROUP BY company_id", array_keys($mitras), [$start, $end]) : [];
+    $mitraSales = $mitras ? reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(total_amount), 0) AS omzet FROM {$schema}.transaction WHERE company_id IN ({IN}) AND status = 'completed' AND transaction_date BETWEEN ? AND ? GROUP BY company_id", array_keys($mitras), [$start, $end]) : [];
+    $mitraRefunds = $mitras ? reportSums($conn, $refundSql, array_keys($mitras), [$start, $end]) : [];
     $rules = $mitras ? reportSums($conn, "SELECT company_id AS c, type, percent, fixed FROM {$schema}.finance_royalty_rule WHERE company_id IN ({IN})", array_keys($mitras), []) : [];
     $months = financeMonthsBetween($start, $end);
     $payments = [];
@@ -85,7 +88,7 @@ try {
     $royalties = [];
     $royaltyTotal = 0;
     foreach ($mitras as $cid => $cname) {
-        $omzet = (int)($mitraSales[$cid]['omzet'] ?? 0);
+        $omzet = max(0, (int)($mitraSales[$cid]['omzet'] ?? 0) - (int)($mitraRefunds[$cid]['v'] ?? 0));
         $rule = $rules[$cid] ?? null;
         $amount = $rule ? financeRoyalty($rule, $omzet, $start, $end) : 0;
         $royaltyTotal += $amount;
@@ -100,7 +103,7 @@ try {
     foreach ($outlets as $cid) {
         $columns[] = [
             'company_id' => $cid, 'company_name' => $names[$cid] ?? $cid, 'kind' => 'outlet',
-            'omzet' => (int)($sales[$cid]['omzet'] ?? 0), 'discount' => (int)($sales[$cid]['discount'] ?? 0),
+            'omzet' => (int)($sales[$cid]['omzet'] ?? 0) - (int)($refunds[$cid]['v'] ?? 0), 'discount' => (int)($sales[$cid]['discount'] ?? 0),
             'supply' => (int)($supply[$cid]['v'] ?? 0), 'bonus' => (int)($bonus[$cid]['v'] ?? 0), 'expense' => (int)($expense[$cid]['v'] ?? 0),
             'royalty_in' => 0, 'royalty_out' => accessIsMitra($decoded) ? (int)($royaltyByCompany[$cid] ?? 0) : 0,
         ];
@@ -137,7 +140,7 @@ try {
     $stmt->close();
     $cashSales = [];
     $stmt = $conn->prepare("SELECT T.company_id, COALESCE(T.created_for, T.created_by) AS u, T.transaction_date AS d, SUM(P.amount) AS v FROM {$schema}.transaction T JOIN {$schema}.transaction_payment P ON P.transaction_id = T.transaction_id
-        WHERE T.company_id IN ($in) AND P.payment_method = 'cash' AND T.transaction_date BETWEEN ? AND ? GROUP BY T.company_id, COALESCE(T.created_for, T.created_by), T.transaction_date");
+        WHERE T.company_id IN ($in) AND T.status = 'completed' AND P.payment_method = 'cash' AND T.transaction_date BETWEEN ? AND ? GROUP BY T.company_id, COALESCE(T.created_for, T.created_by), T.transaction_date");
     $stmt->bind_param($types . 'ss', ...$params);
     $stmt->execute();
     foreach ($stmt->get_result() as $r) $cashSales[$r['company_id'] . '|' . $r['u'] . '|' . $r['d']] = (int)$r['v'];

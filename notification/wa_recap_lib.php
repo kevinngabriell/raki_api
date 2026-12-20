@@ -3,6 +3,7 @@
 // built here and sent by settings/wa-recap.php (?action=send, "kirim sekarang") and notification/wa_recap_cron.php.
 
 require_once __DIR__ . '/notification.php';
+require_once __DIR__ . '/../transaction/lib.php';
 
 /** "62812…" / "0812…" / "+62 812…" -> "62812…", or null when it isn't a plausible number. Same helper as waDigits() in notification.php. */
 function waRecapDigits($raw): ?string {
@@ -35,29 +36,29 @@ function waRecapMessage(string $outletName, string $date, array $f): string {
 
 /** The day's figures of one outlet. */
 function waRecapFigures(mysqli $conn, string $schema, string $companyId, string $date): array {
-    $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) AS omzet, COUNT(*) AS n FROM {$schema}.transaction WHERE company_id = ? AND transaction_date = ?");
+    $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) AS omzet, COUNT(*) AS n FROM {$schema}.transaction WHERE company_id = ? AND transaction_date = ? AND status = 'completed'");
     $stmt->bind_param('ss', $companyId, $date);
     $stmt->execute();
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
     $lastWeek = (new DateTime($date))->modify('-7 days')->format('Y-m-d');
-    $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) FROM {$schema}.transaction WHERE company_id = ? AND transaction_date = ?");
+    $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) FROM {$schema}.transaction WHERE company_id = ? AND transaction_date = ? AND status = 'completed'");
     $stmt->bind_param('ss', $companyId, $lastWeek);
     $stmt->execute();
-    $last = (int)$stmt->get_result()->fetch_row()[0];
+    $last = (int)$stmt->get_result()->fetch_row()[0] - transactionRefundedTotal($conn, $schema, $companyId, $lastWeek, $lastWeek);
     $stmt->close();
 
-    $stmt = $conn->prepare("SELECT M.menu_name AS name, SUM(TD.quantity) AS cups FROM {$schema}.transaction T JOIN {$schema}.transaction_detail TD ON TD.transaction_id = T.transaction_id
+    $stmt = $conn->prepare("SELECT M.menu_name AS name, SUM(" . trxNetQty('TD') . ") AS cups FROM {$schema}.transaction T JOIN {$schema}.transaction_detail TD ON TD.transaction_id = T.transaction_id
         JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu C ON C.category_id = M.category_id
-        WHERE T.company_id = ? AND T.transaction_date = ? AND COALESCE(C.category_name, '') NOT REGEXP '^(topping|add-?on)$' GROUP BY M.menu_id, M.menu_name ORDER BY cups DESC");
+        WHERE T.company_id = ? AND T.status = 'completed' AND T.transaction_date = ? AND COALESCE(C.category_name, '') NOT REGEXP '^(topping|add-?on)$' GROUP BY M.menu_id, M.menu_name ORDER BY cups DESC");
     $stmt->bind_param('ss', $companyId, $date);
     $stmt->execute();
     $menus = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
 
     return [
-        'omzet' => (int)$row['omzet'], 'transactions' => (int)$row['n'], 'cups' => array_sum(array_map(fn($m) => (int)$m['cups'], $menus)),
+        'omzet' => (int)$row['omzet'] - transactionRefundedTotal($conn, $schema, $companyId, $date, $date), 'transactions' => (int)$row['n'], 'cups' => array_sum(array_map(fn($m) => (int)$m['cups'], $menus)),
         'last_week' => $last > 0 ? $last : null, 'top' => array_map(fn($m) => ['name' => $m['name'], 'cups' => (int)$m['cups']], array_slice($menus, 0, 3)),
     ];
 }

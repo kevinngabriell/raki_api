@@ -8,14 +8,14 @@ require_once '../log.php';
 
 function startSession($conn, $schema, $input, $token_username, $decoded) {
     if (!is_array($input)) {
-        jsonResponse(400, 'Invalid JSON body');
+        jsonResponse(422, 'Invalid JSON body');
     }
     // The shift is opened for the caller's own outlet. A different company_id is only accepted for someone who manages that outlet
     // (Owner, or the Mitra it belongs to): a till must not be able to open a shift in another outlet's name (A2-021).
     $company_id = $decoded->company_id ?? null;
     if (isset($input['company_id']) && $input['company_id'] !== $company_id) {
         if (!is_string($input['company_id'])) {
-            jsonResponse(400, 'company_id must be a string');
+            jsonResponse(422, 'company_id must be a string');
         }
         requireCompanyAccess($conn, $decoded, $input['company_id']);
         $company_id = $input['company_id'];
@@ -24,40 +24,40 @@ function startSession($conn, $schema, $input, $token_username, $decoded) {
     $stock      = $input['stock'] ?? null;
 
     if (!$company_id) {
-        jsonResponse(400, 'company_id is required');
+        jsonResponse(422, 'company_id is required');
     }
     if ($cash_start === null || $cash_start === '') {
-        jsonResponse(400, 'cash_start is required');
+        jsonResponse(422, 'cash_start is required');
     }
     if (!is_array($stock) || count($stock) === 0 || count($stock) > 500) {
-        jsonResponse(400, 'stock is required (array, 1-500 items)');
+        jsonResponse(422, 'stock is required (array, 1-500 items)');
     }
 
     // cash_start: a whole, non-negative amount of rupiah.
     if (!is_int($cash_start) && !(is_string($cash_start) && preg_match('/^\d{1,12}$/', $cash_start))) {
-        jsonResponse(400, 'cash_start must be a whole number of rupiah, 0 or more');
+        jsonResponse(422, 'cash_start must be a whole number of rupiah, 0 or more');
     }
     $cash_start_int = (int)$cash_start;
     if ($cash_start_int < 0 || $cash_start_int > 1000000000) {
-        jsonResponse(400, 'cash_start must be a whole number of rupiah, 0 or more');
+        jsonResponse(422, 'cash_start must be a whole number of rupiah, 0 or more');
     }
 
     // Stock lines: known, active menu, qty 0..99999, each menu once (a repeated menu doubled its rows and so its "sold" count).
     $lines = [];
     foreach ($stock as $i => $it) {
         if (!is_array($it) || !isset($it['menu_id']) || !is_string($it['menu_id']) || $it['menu_id'] === '') {
-            jsonResponse(400, "stock[$i].menu_id is required");
+            jsonResponse(422, "stock[$i].menu_id is required");
         }
         $q = $it['qty_start'] ?? null;
         if (!is_int($q) && !(is_string($q) && preg_match('/^\d{1,6}$/', $q))) {
-            jsonResponse(400, "stock[$i].qty_start must be a whole number, 0 or more");
+            jsonResponse(422, "stock[$i].qty_start must be a whole number, 0 or more");
         }
         $q = (int)$q;
         if ($q < 0 || $q > 99999) {
-            jsonResponse(400, "stock[$i].qty_start must be a whole number, 0 or more");
+            jsonResponse(422, "stock[$i].qty_start must be a whole number, 0 or more");
         }
         if (isset($lines[$it['menu_id']])) {
-            jsonResponse(400, "stock[$i].menu_id is listed twice");
+            jsonResponse(422, "stock[$i].menu_id is listed twice");
         }
         $lines[$it['menu_id']] = $q;
     }
@@ -69,7 +69,7 @@ function startSession($conn, $schema, $input, $token_username, $decoded) {
     $stmtM->close();
     $unknown = array_values(array_diff($ids, $known));
     if ($unknown) {
-        jsonResponse(400, 'Menu tidak dikenal atau tidak aktif: ' . implode(', ', array_slice($unknown, 0, 5)), ['reason' => 'unknown_menu']);
+        jsonResponse(422, 'Menu tidak dikenal atau tidak aktif: ' . implode(', ', array_slice($unknown, 0, 5)), ['reason' => 'unknown_menu']);
     }
 
     // One shift per person: the check and the insert run under a per-user lock, so a double tap on "Mulai" cannot open two (A2-021).

@@ -26,9 +26,7 @@ if ($isHttp) {
     header('Content-Type: application/json');
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        http_response_code(405);
-        echo json_encode(['status_code' => 405, 'status_message' => 'Method not allowed.']);
-        exit;
+        jsonResponse(405, 'Method not allowed.');
     }
 
     requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
@@ -93,8 +91,7 @@ if (!$stmt) {
     if ($isCli) {
         echo '[' . $now->format('Y-m-d H:i:s') . '] ERROR: ' . $msg . PHP_EOL;
     } else {
-        http_response_code(500);
-        echo json_encode(['status_code' => 500, 'status_message' => $msg]);
+        jsonResponse(500, $msg);
     }
     exit;
 }
@@ -114,8 +111,7 @@ if (empty($targets)) {
     if ($isCli) {
         echo '[' . $now->format('Y-m-d H:i:s') . '] WARNING: ' . $msg . PHP_EOL;
     } else {
-        http_response_code(404);
-        echo json_encode(['status_code' => 404, 'status_message' => $msg]);
+        jsonResponse(404, $msg);
     }
     exit;
 }
@@ -170,13 +166,10 @@ if ($isCli) {
     echo '[' . $now->format('Y-m-d H:i:s') . '] Done. Overall success: ' . ($anySuccess ? 'YES' : 'NO') . PHP_EOL;
 } else {
     $statusCode = $anySuccess ? 200 : 500;
-    http_response_code($statusCode);
-    echo json_encode([
-        'status_code'    => $statusCode,
-        'status_message' => $anySuccess ? 'Weekly reports sent.' : 'All sends failed.',
-        'period'         => ['start' => $startDate, 'end' => $endDate],
-        'results'        => $results,
-    ], JSON_PRETTY_PRINT);
+    jsonResponse($statusCode, $anySuccess ? 'Weekly reports sent.' : 'All sends failed.', [
+        'period'  => ['start' => $startDate, 'end' => $endDate],
+        'results' => $results,
+    ]);
 }
 
 exit;

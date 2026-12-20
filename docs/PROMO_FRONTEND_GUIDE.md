@@ -33,10 +33,10 @@ Confirmed by the business: "kelipatan 2 dapet disc 3000".
 ## 2. Common API conventions
 
 - Base URL and Bearer JWT are the same as every other endpoint (`Authorization: Bearer <token>`).
-- Every response is `{ "status_code": 200, "status_message": "...", "data": ... }`, and the HTTP status equals `status_code`.
+- Every response is `{ "success": true, "message": "...", "data": ..., "meta": null, "error": null }`; failures put `error.code`, `error.message` and `error.details` in `error`, and the HTTP status is the real one.
 - The JWT carries `company_id` and `role`; the server takes the company and cashier role from it. Promos are **per company** (one outlet = one company).
 - Money is **whole rupiah integers**. `unit_price` must be an integer.
-- `401` = missing/invalid/expired token → send the user to login. `403` = role not allowed. `400` = validation, and `status_message` is safe to show.
+- `401` = missing/invalid/expired token → send the user to login. `403` = role not allowed. `422` = validation, and `message` is safe to show.
 
 ---
 
@@ -53,7 +53,7 @@ cart changes ──► POST /promo/check.php ──► render discount + nudge
    POST /transaction/index.php  { apply_promo: true, items, payments (sum = net total) }
                         │
                         ▼
-   201 → receipt uses response fields      400 (payment mismatch) → refresh totals from response.data, re-confirm
+   201 → receipt uses response fields      422 (payment mismatch) → refresh totals from error.details, re-confirm
 ```
 
 ### 3.2 Step 1: check on every cart change
@@ -153,19 +153,27 @@ Suggested copy (server `message` is English; localise by `reason` / `next_reward
 
 Receipt layout: list lines at gross (`subtotal + discount_amount`), then `Subtotal`, `Promo: {promo_name} −{discount_amount}`, `Total`.
 
-### 3.5 Step 4: handle the payment mismatch (`400`)
+### 3.5 Step 4: handle the payment mismatch (`422`)
 
-If the amounts don't match what the server computed (the promo changed, the cart differs from what was checked, a sale straddles midnight), the server returns `400` with the numbers it expects:
+If the amounts don't match what the server computed (the promo changed, the cart differs from what was checked, a sale straddles midnight), the server returns `422` with the numbers it expects in `error.details`:
 
 ```json
 {
-  "status_code": 400,
-  "status_message": "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=31000, total_amount=28000",
-  "data": { "gross_amount": 31000, "discount_amount": 3000, "total_amount": 28000, "promo": { "...": "..." } }
+  "success": false,
+  "message": "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=31000, total_amount=28000",
+  "data": null,
+  "meta": null,
+  "error": {
+    "code": "ERR_COMMON_001",
+    "message": "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=31000, total_amount=28000",
+    "http_status": 422,
+    "details": { "gross_amount": 31000, "discount_amount": 3000, "total_amount": 28000, "promo": { "...": "..." } },
+    "request_id": "0195f0c2-…"
+  }
 }
 ```
 
-Nothing was saved. Re-render the cart and payment screen from `data` (`total_amount` is the new amount due), tell the cashier the amount changed, and ask them to confirm the payment again. Do not silently auto-retry, because cash may already have been handed over.
+Nothing was saved. Re-render the cart and payment screen from `error.details` (`total_amount` is the new amount due), tell the cashier the amount changed, and ask them to confirm the payment again. Do not silently auto-retry, because cash may already have been handed over.
 
 ### 3.6 The sale date (`transaction_date`)
 
@@ -188,7 +196,7 @@ Nothing was saved. Re-render the cart and payment screen from `data` (`total_amo
 ### 3.8 Failure handling (recommendation, product to confirm)
 
 - If `check.php` fails (network/5xx), retry once. If it still fails, show a clear "Promo tidak dapat dicek" state. Let the cashier retry, or **explicitly** continue without the promo (save **without** `apply_promo`). Never silently sell at full price on a Monday, because the customer would lose the discount.
-- `check.php` is only a preview. A failed check never blocks the save call, and a successful check never guarantees it. Always handle the `400` in §3.5.
+- `check.php` is only a preview. A failed check never blocks the save call, and a successful check never guarantees it. Always handle the `422` in §3.5.
 
 ---
 
@@ -247,7 +255,7 @@ Put the optional price and cap fields under an "Advanced" section. Include a **"
   - Omit a field to leave it unchanged.
 - **Switch on/off:** `PUT { promo_id, is_active: 0 | 1 }`. Prefer this over deleting so history stays visible.
 - **Delete:** `DELETE /promo/promo.php?promo_id=…` → `200`. Confirm first. Sales already discounted keep their record.
-- Show `status_message` on any `400` (e.g. unknown category, day outside 1–7, min price above max price).
+- Show `message` on any `422` (e.g. unknown category, day outside 1–7, min price above max price).
 
 ### 4.4 Effect on existing reports
 
@@ -270,7 +278,7 @@ Use `raki_dev`. Today may not be a Monday, so for testing **create a promo for t
 | 7 | A package plus 1 drink | No discount |
 | 8 | Login as Abang / non-Outlet | No discount; no promo UI noise |
 | 9 | Save with `apply_promo: true` and net payment | `201`; `total_amount` net; `discount_amount` / `promo` present |
-| 10 | Save with `apply_promo: true` but the **gross** payment | `400` with expected totals in `data`; nothing saved |
+| 10 | Save with `apply_promo: true` but the **gross** payment | `422` with expected totals in `error.details`; nothing saved |
 | 11 | Save **without** `apply_promo` | Behaves as before (full price, no new fields) |
 | 12 | Pass a past `transaction_date` | No discount; sale saves at full price |
 | 13 | Company with no promos | `evaluations: []`; no promo UI |
@@ -296,4 +304,4 @@ Real Monday check on `raki` (production): with the promo configured, a Monday Ou
 - **Transaction history / detail** (`GET /transaction/index.php`) doesn't return the discount breakdown yet. It returns `total_amount` (net) only. The receipt for a **new** sale can be built from the `201` response. Reprinting an old sale from history shows net amounts without the promo line. Tell us if you need this and we'll extend the GET.
 - Only "buy N, get Rp X off" exists today. Percentage or free-item promos would be a backend addition.
 - No date range (start/end) on promos yet. Switch a promo off with `is_active` when a campaign ends.
-- The server messages (`message`, `status_message`) are English. Localise by `reason` code.
+- The server messages (`message`) are English. Localise by `reason` code.

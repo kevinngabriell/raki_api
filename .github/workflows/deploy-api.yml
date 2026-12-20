@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Sync files to server directory
         run: |
@@ -62,37 +62,41 @@ jobs:
           cd "$APP_DIR"
           php scripts/check_docs.php || true
 
-      # Jalur 1 (aktif sekarang kalau nginx masih proxy ke 127.0.0.1:8082): PHP built-in server lewat PM2, tapi dengan 8 worker
-      # (A1-007: tanpa PHP_CLI_SERVER_WORKERS server hanya melayani satu request sekali waktu).
-      # Jalur 2 (setelah deploy/nginx-raki-api.conf dipasang): php-fpm. Pool `raki` dideteksi dari socketnya; kode baru
-      # terbaca otomatis (opcache revalidate), reload hanya membuang cache lama. Gagal reload tidak menggagalkan deploy.
-      - name: Start / Restart Raki API
+      # Retensi 90 hari untuk jejak audit dan log Raki (scripts/purge.php). Dipasang ulang tiap deploy; gagal tidak menggagalkan deploy.
+      - name: Ensure daily purge cron
         run: |
-          cd "$APP_DIR"
-          export NODE_ENV=production
+          mkdir -p "$HOME/logs"
+          LINE="15 3 * * * /usr/bin/flock -n $HOME/raki-purge.lock /usr/bin/php $APP_DIR/scripts/purge.php >> $HOME/logs/raki-purge.log 2>&1"
+          ( crontab -l 2>/dev/null | grep -v 'scripts/purge.php' | grep -v 'scripts/prune_log_request.php' || true; echo "$LINE" ) | crontab - || echo "WARNING: crontab gagal dipasang"
 
-          # Selalu start ulang (bukan pm2 restart) supaya flag -d ikut terbaca.
-          # Upload foto menu: batas aplikasi 10 MB, PHP harus sedikit lebih besar.
-          pm2 delete raki_api || true
-          PHP_CLI_SERVER_WORKERS=8 pm2 start php --name raki_api -- \
-            -d upload_max_filesize=12M -d post_max_size=16M \
-            -S 127.0.0.1:8082 -t "$APP_DIR" "$APP_DIR/router.php"
-
-          pm2 save
-
+      # Produksi dilayani php-fpm lewat nginx (cutover 2026-12-20, deploy/cutover-php-fpm.sh). Kode baru terbaca otomatis
+      # (opcache revalidate); reload hanya membuang cache lama. Gagal reload tidak menggagalkan deploy.
+      # PM2 `raki_api` di 127.0.0.1:8082 sengaja TIDAK di-restart lagi (A1-029): ia dibiarkan hidup sebagai jalur rollback
+      # cutover (php -S membaca file dari disk di tiap request, jadi ia ikut menyajikan kode terbaru tanpa restart).
+      - name: Reload php-fpm
+        run: |
           if [ -S /run/php/raki-fpm.sock ]; then
             for svc in $(systemctl list-units --type=service --no-legend 'php*-fpm.service' | awk '{print $1}'); do
               sudo -n systemctl reload "$svc" || echo "WARNING: reload $svc gagal, mengandalkan opcache revalidate"
             done
+          else
+            echo "ERROR: /run/php/raki-fpm.sock tidak ada, php-fpm pool raki tidak aktif"; exit 1
           fi
 
-      # Lewat router.php yang sama dengan produksi: tanpa token harus 401, dan `//.env` harus 404 (A1-001).
+      # Lewat nginx dan php-fpm (jalur produksi yang sebenarnya, TLS vhost diselesaikan ke localhost), sama dengan smoke test
+      # deploy/cutover-php-fpm.sh: tanpa token 401, `//.env` 404, file migrasi 404, login body kosong 400.
       - name: Smoke check
         run: |
           sleep 2
-          code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" http://127.0.0.1:8082/account/profile.php || true)
-          echo "profile.php tanpa token -> HTTP $code (harus 401)"
-          test "$code" = "401"
-          env_code=$(curl -s -o /dev/null -m 10 -w "%{http_code}" --path-as-is http://127.0.0.1:8082//.env || true)
-          echo "//.env -> HTTP $env_code (harus 404)"
-          test "$env_code" = "404"
+          host="${SITE_HOST:-getmovira.com}"
+          base="https://$host/raki-api"
+          res() { curl -sk -o /dev/null -m 15 -w '%{http_code}' --resolve "$host:443:127.0.0.1" "$@" || true; }
+          c1="$(res "$base/account/profile.php")"
+          c2="$(res --path-as-is "$base//.env")"
+          c3="$(res "$base/migrations/014_auth_throttle.sql")"
+          c4="$(res -X POST -H 'Content-Type: application/json' -d '{}' "$base/account/login.php")"
+          echo "profile.php tanpa token -> HTTP $c1 (harus 401)"
+          echo "//.env                  -> HTTP $c2 (harus 404)"
+          echo "migrations/*.sql        -> HTTP $c3 (harus 404)"
+          echo "login.php body kosong   -> HTTP $c4 (harus 400)"
+          test "$c1" = "401" && test "$c2" = "404" && test "$c3" = "404" && test "$c4" = "400"

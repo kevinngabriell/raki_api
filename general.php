@@ -84,7 +84,7 @@ if (!$isCli) {
 const MAX_PAGE_LIMIT = 15;
 
 /**
- * A start/end pair from the query string: both Y-m-d, in order, at most $maxDays apart. Answers 400 otherwise.
+ * A start/end pair from the query string: both Y-m-d, in order, at most $maxDays apart. Answers 422 otherwise.
  * Reports used to run for any range at all, so one request for "2000-01-01 to today" held the database for minutes (A3-018).
  * @return array{0:string,1:string}
  */
@@ -92,13 +92,13 @@ function requireDateRange($start, $end, int $maxDays = 366): array {
     $s = is_string($start) ? DateTime::createFromFormat('!Y-m-d', $start) : false;
     $e = is_string($end) ? DateTime::createFromFormat('!Y-m-d', $end) : false;
     if (!$s || !$e || $s->format('Y-m-d') !== $start || $e->format('Y-m-d') !== $end) {
-        jsonResponse(400, 'start_date dan end_date harus berformat YYYY-MM-DD');
+        jsonResponse(422, 'start_date dan end_date harus berformat YYYY-MM-DD');
     }
     if ($e < $s) {
-        jsonResponse(400, 'start_date tidak boleh setelah end_date');
+        jsonResponse(422, 'start_date tidak boleh setelah end_date');
     }
     if ($s->diff($e)->days > $maxDays) {
-        jsonResponse(400, "Rentang tanggal maksimal $maxDays hari");
+        jsonResponse(422, "Rentang tanggal maksimal $maxDays hari");
     }
     return [$start, $end];
 }
@@ -145,12 +145,16 @@ function throwIfDuplicateKey(Throwable $e, string $message): void {
 function jsonResponse($code, $message, $data = []): never
 {
     if ($code >= 200 && $code < 300) {
-        Response::success($data, null, $code, (string)$message);
+        // List endpoints keep `data.pagination` (existing clients read it) and now also expose it as `meta.pagination`,
+        // the place the envelope reserves for it (A1-019). Clients can migrate at their own pace; the old key goes later.
+        $meta = (is_array($data) && isset($data['pagination']) && is_array($data['pagination']))
+            ? ['pagination' => $data['pagination']]
+            : null;
+        Response::success($data, $meta, $code, (string)$message);
     }
 
     // One code per HTTP status, so error.code can be trusted by clients (A1-018). 401 splits "wrong credentials" from "bad token".
     $errorCode = match (true) {
-        $code === 400 => 'ERR_COMMON_007',
         $code === 401 && $message === 'Invalid credentials' => 'ERR_AUTH_001',
         $code === 401 => 'ERR_AUTH_003',
         $code === 403 => 'ERR_COMMON_003',
@@ -277,7 +281,7 @@ function rejectOversizedBody(): void {
 /**
  * Validates an uploaded photo, builds a 600px WEBP thumbnail and stores both in the S3-compatible bucket.
  * $withThumb = false: no thumbnail is made or stored (payment proofs are shown full size; the thumbnail was made and thrown away, A3-029).
- * Returns [imageUrl, thumbUrl|null]. Throws ApiException (400) for a bad file, RuntimeException for storage faults.
+ * Returns [imageUrl, thumbUrl|null]. Throws ApiException (422) for a bad file, RuntimeException for storage faults.
  */
 function handle_menu_image_upload(array $file, string $bucket = 'menu', bool $withThumb = true): array {
     $err = $file['error'] ?? UPLOAD_ERR_NO_FILE;
@@ -285,31 +289,31 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu', bool $wi
         throw new ApiException('ERR_COMMON_007', 413, 'Image is larger than the server upload limit (' . ini_get('upload_max_filesize') . ')');
     }
     if ($err !== UPLOAD_ERR_OK) {
-        throw new ApiException('ERR_COMMON_007', 400, 'Upload error code: ' . $err);
+        throw new ApiException('ERR_COMMON_007', 422, 'Upload error code: ' . $err);
     }
 
     $maxBytes = (int)($_ENV['IMAGE_MAX_BYTES'] ?? 10 * 1024 * 1024);
     if (($file['size'] ?? 0) > $maxBytes) {
-        throw new ApiException('ERR_COMMON_007', 400, 'Image is too large (max ' . round($maxBytes / 1048576, 1) . ' MB)');
+        throw new ApiException('ERR_COMMON_007', 422, 'Image is too large (max ' . round($maxBytes / 1048576, 1) . ' MB)');
     }
 
     $ok = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp'];
     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
     $size = isset($ok[$mime]) ? @getimagesize($file['tmp_name']) : false;
     if ($size === false) {
-        throw new ApiException('ERR_COMMON_007', 400, 'Invalid image type (JPG, PNG or WEBP only)');
+        throw new ApiException('ERR_COMMON_007', 422, 'Invalid image type (JPG, PNG or WEBP only)');
     }
     // GD needs width x height x 4 bytes of memory; a memory-limit fatal can't be caught.
     $maxSide = (int)($_ENV['IMAGE_MAX_SIDE_PX'] ?? 3000);
     if ($size[0] > $maxSide || $size[1] > $maxSide) {
-        throw new ApiException('ERR_COMMON_007', 400, "Image dimensions are too large (max {$maxSide}px per side)");
+        throw new ApiException('ERR_COMMON_007', 422, "Image dimensions are too large (max {$maxSide}px per side)");
     }
 
     // Peak GD use is about (width x height x 4 bytes) x 2: imagerotate() holds the old and the new bitmap at once. A memory-limit fatal
     // cannot be caught, so refuse what would not fit instead (A1-036).
     $limit = iniBytes((string)ini_get('memory_limit'));
     if ($limit > 0 && ($size[0] * $size[1] * 4 * 2.5) + memory_get_usage() > $limit) {
-        throw new ApiException('ERR_COMMON_007', 400, 'Image dimensions are too large for the server to process; resize it and try again');
+        throw new ApiException('ERR_COMMON_007', 422, 'Image dimensions are too large for the server to process; resize it and try again');
     }
 
     $storage = ObjectStorage::fromEnv();
@@ -319,7 +323,7 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu', bool $wi
         try {
             if ($withThumb) create_thumbnail($file['tmp_name'], $thumbTmp);
         } catch (Throwable $e) { // GD warnings arrive as ErrorException, not RuntimeException
-            throw new ApiException('ERR_COMMON_007', 400, 'Image cannot be processed');
+            throw new ApiException('ERR_COMMON_007', 422, 'Image cannot be processed');
         }
 
         // S3_KEY_PREFIX puts every Raki object in one folder of the (shared) bucket, e.g. "raki". media.php only serves that folder.
@@ -334,7 +338,7 @@ function handle_menu_image_upload(array $file, string $bucket = 'menu', bool $wi
             reencode_image($file['tmp_name'], $cleanTmp, $size[2]);
         } catch (Throwable $e) {
             @unlink($cleanTmp);
-            throw new ApiException('ERR_COMMON_007', 400, 'Image cannot be processed');
+            throw new ApiException('ERR_COMMON_007', 422, 'Image cannot be processed');
         }
         try {
             $imageUrl = $storage->put($imageKey, file_get_contents($cleanTmp), $mime);
@@ -564,7 +568,7 @@ function requireActiveAccount(object $decoded): void {
 }
 
 /**
- * Reads the JSON body of a public endpoint: at most $maxBytes (413 beyond it), and it must decode to an object/array (400 otherwise),
+ * Reads the JSON body of a public endpoint: at most $maxBytes (413 beyond it), and it must decode to an object/array (422 otherwise),
  * so the handlers can rely on an array and never meet a scalar or a megabyte of junk (A1-039, A1-022).
  */
 function readJsonBody(int $maxBytes = 65536): array {
@@ -578,7 +582,7 @@ function readJsonBody(int $maxBytes = 65536): array {
     }
     $data = json_decode($raw, true);
     if (!is_array($data)) {
-        jsonResponse(400, 'Body harus berupa JSON object');
+        jsonResponse(422, 'Body harus berupa JSON object');
     }
     return $data;
 }

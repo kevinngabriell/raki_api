@@ -45,14 +45,14 @@ try {
 
     $input = json_decode(file_get_contents('php://input'), true);
     if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
-        jsonResponse(400, 'Invalid JSON body');
+        jsonResponse(422, 'Invalid JSON body');
     }
     $batch = $input['transactions'] ?? null;
     if (!is_array($batch) || count($batch) === 0) {
-        jsonResponse(400, 'transactions wajib berisi minimal 1 transaksi');
+        jsonResponse(422, 'transactions wajib berisi minimal 1 transaksi');
     }
     if (count($batch) > POS_SYNC_MAX_BATCH) {
-        jsonResponse(400, 'transactions maksimal ' . POS_SYNC_MAX_BATCH . ' per permintaan');
+        jsonResponse(422, 'transactions maksimal ' . POS_SYNC_MAX_BATCH . ' per permintaan');
     }
 
     $results = [];

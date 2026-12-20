@@ -36,10 +36,10 @@ try {
     $method = $_SERVER['REQUEST_METHOD'];
     if (!in_array($method, ['PUT', 'PATCH', 'POST'], true)) jsonResponse(405, 'Method Not Allowed');
     $input = json_decode(file_get_contents('php://input'), true);
-    if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+    if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
 
     $username = trim((string)($input['username'] ?? ''));
-    if ($username === '') jsonResponse(400, 'username wajib diisi');
+    if ($username === '') jsonResponse(422, 'username wajib diisi');
     // The dashboard sends only the username for activate / deactivate: take the outlet from the abang's account.
     $companyId = $input['company_id'] ?? null;
     if ($companyId === null || $companyId === '') {
@@ -63,7 +63,7 @@ try {
 
     if ($method === 'PATCH') {
         $action = $input['action'] ?? '';
-        if (!in_array($action, ['deactivate', 'activate'], true)) jsonResponse(400, 'action must be deactivate or activate');
+        if (!in_array($action, ['deactivate', 'activate'], true)) jsonResponse(422, 'action must be deactivate or activate');
 
         $conn->begin_transaction();
         try {
@@ -101,13 +101,13 @@ try {
     $vals = [];
     if (array_key_exists('full_name', $input)) {
         $name = trim((string)$input['full_name']);
-        if ($name === '' || mb_strlen($name) > 100) jsonResponse(400, 'Nama lengkap wajib diisi (maksimal 100 karakter)');
+        if ($name === '' || mb_strlen($name) > 100) jsonResponse(422, 'Nama lengkap wajib diisi (maksimal 100 karakter)');
         $set[] = 'first_name = ?'; $types .= 's'; $vals[] = $name;
         $set[] = 'last_name = NULL';
     }
     if (!empty($input['phone_number'])) {
         $phone = accountNormalizePhone($input['phone_number']);
-        if ($phone === null) jsonResponse(400, 'Nomor HP tidak valid. Gunakan nomor Indonesia yang diawali 62, 10–15 digit.');
+        if ($phone === null) jsonResponse(422, 'Nomor HP tidak valid. Gunakan nomor Indonesia yang diawali 62, 10–15 digit.');
         $variants = accountPhoneVariants($phone);
         $app = ACCOUNT_RAKI_APP_ID;
         $stmt = $conn->prepare("SELECT 1 FROM {$core}.app_user WHERE app_id = ? AND phone_number IN (?, ?, ?) AND user_id <> ? LIMIT 1");
@@ -120,7 +120,7 @@ try {
     $newUsername = null;
     if (!empty($input['new_username']) && trim((string)$input['new_username']) !== $username) {
         $newUsername = trim((string)$input['new_username']);
-        if (!preg_match('/^[a-z0-9.]+$/', $newUsername) || strlen($newUsername) > 50) jsonResponse(400, 'Username hanya boleh huruf kecil, angka, dan titik (maksimal 50).');
+        if (!preg_match('/^[a-z0-9.]+$/', $newUsername) || strlen($newUsername) > 50) jsonResponse(422, 'Username hanya boleh huruf kecil, angka, dan titik (maksimal 50).');
         $stmt = $conn->prepare("SELECT 1 FROM {$core}.app_user WHERE username = ? LIMIT 1");
         $stmt->bind_param('s', $newUsername);
         $stmt->execute();
@@ -128,7 +128,7 @@ try {
         $stmt->close();
         $set[] = 'username = ?'; $types .= 's'; $vals[] = $newUsername;
     }
-    if (!$set) jsonResponse(400, 'No fields provided for update');
+    if (!$set) jsonResponse(422, 'No fields provided for update');
 
     $conn->begin_transaction();
     try {

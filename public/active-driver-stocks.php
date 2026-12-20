@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -25,8 +26,8 @@ function checkActiveDriverStocks($conn, $schema, $company_id){
     }
 
     $sql = "SELECT ws.session_id, ws.user_id, ws.started_at, m.menu_id, m.menu_name, cm.category_name, m.thumb_url, wss.qty_start,
-                   (SELECT COALESCE(SUM(td.quantity), 0) FROM {$schema}.`transaction` t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
-                     WHERE t.session_id = ws.session_id AND td.menu_id = m.menu_id) AS qty_sold
+                   (SELECT COALESCE(SUM(" . trxNetQty('td') . "), 0) FROM {$schema}.`transaction` t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
+                     WHERE t.session_id = ws.session_id AND t.status = 'completed' AND td.menu_id = m.menu_id) AS qty_sold
             FROM {$schema}.work_session ws
             JOIN {$schema}.work_session_stock wss ON wss.session_id = ws.session_id
             JOIN {$schema}.menu m ON m.menu_id = wss.menu_id

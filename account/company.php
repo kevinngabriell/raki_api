@@ -54,7 +54,7 @@ try {
         case 'GET':
             $company_id = $_GET['company_id'] ?? null;
             if (!$company_id) {
-                jsonResponse(400, 'company_id is required');
+                jsonResponse(422, 'company_id is required');
             }
             // A1-003: Owner may read any RAKI outlet, everybody else only their own company.
             $company_id = requireCompanyAccess($conn, $decoded, (string)$company_id);

@@ -59,14 +59,14 @@ function promoParseFields(array $input, bool $isCreate): array {
     if ($isCreate || array_key_exists('promo_name', $input)) {
         $name = isset($input['promo_name']) && is_string($input['promo_name']) ? trim($input['promo_name']) : '';
         if ($name === '' || mb_strlen($name) > 255) {
-            jsonResponse(400, 'promo_name is required (max 255 characters)');
+            jsonResponse(422, 'promo_name is required (max 255 characters)');
         }
         $fields['promo_name'] = $name;
     }
 
     if (array_key_exists('promo_type', $input)) {
         if (!in_array($input['promo_type'], PROMO_TYPES, true)) {
-            jsonResponse(400, 'promo_type must be one of ' . implode(', ', PROMO_TYPES));
+            jsonResponse(422, 'promo_type must be one of ' . implode(', ', PROMO_TYPES));
         }
         $fields['promo_type'] = $input['promo_type'];
     } elseif ($isCreate) {
@@ -81,18 +81,18 @@ function promoParseFields(array $input, bool $isCreate): array {
         }
         $d = DateTime::createFromFormat('Y-m-d', (string)$input[$dateField]);
         if (!$d || $d->format('Y-m-d') !== $input[$dateField]) {
-            jsonResponse(400, "$dateField must be YYYY-MM-DD");
+            jsonResponse(422, "$dateField must be YYYY-MM-DD");
         }
         $fields[$dateField] = $input[$dateField];
     }
     if (!empty($fields['start_date']) && !empty($fields['end_date']) && $fields['start_date'] > $fields['end_date']) {
-        jsonResponse(400, 'start_date cannot be greater than end_date');
+        jsonResponse(422, 'start_date cannot be greater than end_date');
     }
 
     if (array_key_exists('is_archived', $input)) {
         $arch = filter_var($input['is_archived'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
         if ($arch === null) {
-            jsonResponse(400, 'is_archived must be 0 or 1');
+            jsonResponse(422, 'is_archived must be 0 or 1');
         }
         $fields['is_archived'] = $arch ? 1 : 0;
     }
@@ -107,32 +107,32 @@ function promoParseFields(array $input, bool $isCreate): array {
                     $fields['buy_quantity'] = 1;
                     continue;
                 }
-                jsonResponse(400, "$field is required");
+                jsonResponse(422, "$field is required");
             }
             continue;
         }
         if ($input[$field] === null) {
             if (!$nullable) {
-                jsonResponse(400, "$field cannot be null");
+                jsonResponse(422, "$field cannot be null");
             }
             $fields[$field] = null;
             continue;
         }
         $value = promoToInt($input[$field]);
         if ($value === null || $value < $min) {
-            jsonResponse(400, "$field must be an integer >= $min");
+            jsonResponse(422, "$field must be an integer >= $min");
         }
         $fields[$field] = $value;
     }
 
     if (($fields['promo_type'] ?? $input['promo_type'] ?? null) === PROMO_TYPE_PERCENT_OFF && ($fields['discount_amount'] ?? 0) > 100) {
-        jsonResponse(400, 'discount_amount cannot be more than 100 for percent_off');
+        jsonResponse(422, 'discount_amount cannot be more than 100 for percent_off');
     }
 
     if (array_key_exists('is_active', $input)) {
         $active = filter_var($input['is_active'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
         if ($active === null) {
-            jsonResponse(400, 'is_active must be 0 or 1');
+            jsonResponse(422, 'is_active must be 0 or 1');
         }
         $fields['is_active'] = $active ? 1 : 0;
     } elseif ($isCreate) {
@@ -167,7 +167,7 @@ function promoParseConditions(mysqli $conn, string $schema, array $input, string
         }
         $raw = $input[$field] ?? [];
         if (!is_array($raw)) {
-            jsonResponse(400, "$field must be an array");
+            jsonResponse(422, "$field must be an array");
         }
 
         $values = [];
@@ -175,12 +175,12 @@ function promoParseConditions(mysqli $conn, string $schema, array $input, string
             if ($type === 'day_of_week') {
                 $day = promoToInt($item);
                 if ($day === null || $day < 1 || $day > 7) {
-                    jsonResponse(400, 'days_of_week values must be integers 1-7 (1 = Monday, 7 = Sunday)');
+                    jsonResponse(422, 'days_of_week values must be integers 1-7 (1 = Monday, 7 = Sunday)');
                 }
                 $values[] = (string)$day;
             } else {
                 if (!is_string($item) || trim($item) === '' || mb_strlen(trim($item)) > 100) {
-                    jsonResponse(400, "$field values must be non-empty strings");
+                    jsonResponse(422, "$field values must be non-empty strings");
                 }
                 $values[] = trim($item);
             }
@@ -189,12 +189,12 @@ function promoParseConditions(mysqli $conn, string $schema, array $input, string
 
         if ($values && $type === 'category') {
             if (promoCountExisting($conn, $schema, 'category_menu', 'category_id', $values, $companyId) !== count($values)) {
-                jsonResponse(400, 'One or more category_ids do not exist');
+                jsonResponse(422, 'One or more category_ids do not exist');
             }
         }
         if ($values && ($type === 'menu' || $type === 'exclude_menu')) {
             if (promoCountExisting($conn, $schema, 'menu', 'menu_id', $values, $companyId) !== count($values)) {
-                jsonResponse(400, "One or more $field do not exist");
+                jsonResponse(422, "One or more $field do not exist");
             }
         }
         if ($values && $type === 'outlet_type') {
@@ -203,7 +203,7 @@ function promoParseConditions(mysqli $conn, string $schema, array $input, string
             foreach ($values as $v) {
                 $hit = array_values(array_filter($known, fn($k) => strcasecmp($k, $v) === 0));
                 if (!$hit) {
-                    jsonResponse(400, "Unknown outlet type '$v'. Valid outlet types: " . implode(', ', $known));
+                    jsonResponse(422, "Unknown outlet type '$v'. Valid outlet types: " . implode(', ', $known));
                 }
                 $canonical[] = $hit[0];
             }
@@ -274,7 +274,7 @@ function promoHydrate(mysqli $conn, string $schema, array $rows): array {
 
     $stmt = $conn->prepare("SELECT tp.promo_id, COUNT(*) AS used, COALESCE(SUM(tp.discount_amount),0) AS disc, COALESCE(SUM(t.total_amount),0) AS omzet
         FROM {$schema}.transaction_promo tp LEFT JOIN {$schema}.transaction t ON t.transaction_id = tp.transaction_id
-        WHERE tp.promo_id IN ($placeholders) GROUP BY tp.promo_id");
+        WHERE tp.promo_id IN ($placeholders) AND COALESCE(t.status, 'completed') = 'completed' GROUP BY tp.promo_id");
     $stmt->bind_param(str_repeat('s', count($ids)), ...$ids);
     $stmt->execute();
     $usage = [];
@@ -361,7 +361,7 @@ function requirePromoManager(?string $appRoleId): void {
 
 function assertItemPriceRange(?int $min, ?int $max): void {
     if ($min !== null && $max !== null && $min > $max) {
-        jsonResponse(400, 'min_item_price cannot be greater than max_item_price');
+        jsonResponse(422, 'min_item_price cannot be greater than max_item_price');
     }
 }
 
@@ -424,7 +424,7 @@ function createPromo(mysqli $conn, string $schema, array $input, string $usernam
 function updatePromo(mysqli $conn, string $schema, array $input, string $username, string $companyId, object $decoded): void {
     $promoId = $input['promo_id'] ?? null;
     if (!is_string($promoId) || $promoId === '') {
-        jsonResponse(400, 'promo_id is required');
+        jsonResponse(422, 'promo_id is required');
     }
     $visible = promoVisibleCompanies($conn, $decoded);
     $existing = promoFindOne($conn, $schema, $promoId, $visible);
@@ -439,7 +439,7 @@ function updatePromo(mysqli $conn, string $schema, array $input, string $usernam
     $conditions = promoParseConditions($conn, $schema, $input, $existing['company_id']);
     $outlets = array_key_exists('company_ids', $input) ? accessParseCompanyIds($conn, $decoded, $input['company_ids']) : null;
     if (!$fields && !$conditions && $outlets === null) {
-        jsonResponse(400, 'No fields provided for update');
+        jsonResponse(422, 'No fields provided for update');
     }
     assertItemPriceRange(
         array_key_exists('min_item_price', $fields) ? $fields['min_item_price'] : $existing['min_item_price'],
@@ -481,7 +481,7 @@ function updatePromo(mysqli $conn, string $schema, array $input, string $usernam
 
 function deletePromo(mysqli $conn, string $schema, ?string $promoId, string $companyId, object $decoded): void {
     if (!$promoId) {
-        jsonResponse(400, 'promo_id is required');
+        jsonResponse(422, 'promo_id is required');
     }
     $existing = promoFindOne($conn, $schema, $promoId, promoVisibleCompanies($conn, $decoded));
     if (!$existing) {
@@ -589,7 +589,7 @@ try {
             requirePromoManager($decoded->role ?? null);
             $input = json_decode(file_get_contents('php://input'), true);
             if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
-                jsonResponse(400, 'Invalid JSON body');
+                jsonResponse(422, 'Invalid JSON body');
             }
             $method === 'POST'
                 ? createPromo($conn, $schema, $input, $username, $companyId, $decoded)

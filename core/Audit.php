@@ -1,7 +1,8 @@
 <?php
 // Structured audit trail for sensitive actions (A1-027): who did what to which record, when, from where, with before/after.
-// Table: {DB_SCHEMA}.audit_log (migrations/016_audit_log_and_idempotency.sql). The transaction delete/edit trail has its own table
-// (transaction_audit, migration 015) because it stores whole-transaction snapshots.
+// Table: {MOVIRA_CORE_SCHEMA}.app_audit_log (migrations/020_audit_log_movira.sql), shared with the other Movira apps, one app_id per row.
+// It replaced {DB_SCHEMA}.audit_log (migration 016). Retention: 90 days, scripts/purge.php. The transaction delete/edit trail has its
+// own table (transaction_audit, migration 015) because it stores whole-transaction snapshots.
 //
 // auditLog() never throws: a missing table or a failed insert must not break the action being audited. It logs to the PHP error log
 // instead. Use auditLogStrict() when the action must not happen without its trail.
@@ -37,10 +38,11 @@ function auditLogStrict(mysqli $conn, $actor, string $action, string $targetType
     $requestId = RequestLogger::requestId();
     $note = $note === null ? null : mb_substr($note, 0, 255);
 
-    $stmt = $conn->prepare('INSERT INTO ' . DB_SCHEMA . '.audit_log
-        (actor_username, actor_role, actor_company_id, action, target_type, target_id, before_json, after_json, note, ip_address, request_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))');
-    $stmt->bind_param('sssssssssss', $username, $role, $company, $action, $targetType, $targetId, $beforeJson, $afterJson, $note, $ip, $requestId);
+    $appId = ACCOUNT_RAKI_APP_ID;
+    $stmt = $conn->prepare('INSERT INTO ' . MOVIRA_CORE_SCHEMA . '.app_audit_log
+        (app_id, actor_username, actor_role, actor_company_id, action, target_type, target_id, before_json, after_json, note, ip_address, request_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3))');
+    $stmt->bind_param('ssssssssssss', $appId, $username, $role, $company, $action, $targetType, $targetId, $beforeJson, $afterJson, $note, $ip, $requestId);
     $stmt->execute();
     $stmt->close();
 }
@@ -49,6 +51,6 @@ function auditLog(mysqli $conn, $actor, string $action, string $targetType, ?str
     try {
         auditLogStrict($conn, $actor, $action, $targetType, $targetId, $before, $after, $note);
     } catch (Throwable $e) {
-        error_log('auditLog failed (run migrations/016_audit_log_and_idempotency.sql): ' . $action . ' ' . $targetType . ' ' . $targetId . ': ' . $e->getMessage());
+        error_log('auditLog failed (run migrations/020_audit_log_movira.sql): ' . $action . ' ' . $targetType . ' ' . $targetId . ': ' . $e->getMessage());
     }
 }

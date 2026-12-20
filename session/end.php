@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -31,46 +32,46 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
     if (!is_array($input) || !isset($input['cash_end'])) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/session/end.php',
             'method'        => 'POST',
             'error_message' => 'cash_end is required',
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => $decoded->company_id ?? null,
         ]);
-        jsonResponse(400, 'cash_end is required');
+        jsonResponse(422, 'cash_end is required');
     }
 
     if (!is_int($input['cash_end']) && !(is_string($input['cash_end']) && preg_match('/^-?\d{1,12}$/', $input['cash_end']))) {
-        jsonResponse(400, 'cash_end must be a whole number of rupiah');
+        jsonResponse(422, 'cash_end must be a whole number of rupiah');
     }
     $cash_end = (int)$input['cash_end'];
 
     if ($cash_end < 0 || $cash_end > 1000000000) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/session/end.php',
             'method'        => 'POST',
             'error_message' => 'cash_end must be >= 0',
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => $decoded->company_id ?? null,
         ]);
-        jsonResponse(400, 'cash_end must be >= 0');
+        jsonResponse(422, 'cash_end must be >= 0');
     }
 
     $company_id = $decoded->company_id ?? null;
     if (!$company_id) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/session/end.php',
             'method'        => 'POST',
             'error_message' => 'company_id not found in token',
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'company_id not found in token');
+        jsonResponse(422, 'company_id not found in token');
     }
 
     // Find active session
@@ -95,14 +96,14 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
         $stmtSess->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/session/end.php',
             'method'        => 'POST',
             'error_message' => 'No active session found',
             'user_identifier' => $decoded->username ?? null,
             'company_id'      => $decoded->company_id ?? null,
         ]);
-        jsonResponse(400, 'No active session found');
+        jsonResponse(422, 'No active session found');
     }
 
     $session = $rSess->fetch_assoc();
@@ -121,21 +122,21 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
     $stmtCupStart->close();
 
     // Total cups sold
-    $stmtCupSold = $conn->prepare("SELECT COALESCE(SUM(td.quantity),0) AS total_cup_sold FROM {$schema}.transaction t JOIN {$schema}.transaction_detail td ON td.transaction_id=t.transaction_id WHERE t.session_id = ?");
+    $stmtCupSold = $conn->prepare("SELECT COALESCE(SUM(" . trxNetQty('td') . "),0) AS total_cup_sold FROM {$schema}.transaction t JOIN {$schema}.transaction_detail td ON td.transaction_id=t.transaction_id WHERE t.session_id = ? AND t.status = 'completed'");
     $stmtCupSold->bind_param('s', $session_id);
     $stmtCupSold->execute();
     $total_cup_sold = (int)($stmtCupSold->get_result()->fetch_assoc()['total_cup_sold'] ?? 0);
     $stmtCupSold->close();
 
     // Total transactions
-    $stmtTrx = $conn->prepare("SELECT COUNT(*) AS total_trx FROM {$schema}.transaction WHERE session_id = ?");
+    $stmtTrx = $conn->prepare("SELECT COUNT(*) AS total_trx FROM {$schema}.transaction WHERE session_id = ? AND status = 'completed'");
     $stmtTrx->bind_param('s', $session_id);
     $stmtTrx->execute();
     $total_trx = (int)($stmtTrx->get_result()->fetch_assoc()['total_trx'] ?? 0);
     $stmtTrx->close();
 
     // Payment breakdown
-    $stmtPay = $conn->prepare("SELECT tp.payment_method, COALESCE(SUM(amount),0) AS total FROM {$schema}.transaction_payment tp JOIN {$schema}.transaction t ON t.transaction_id=tp.transaction_id WHERE t.session_id = ? GROUP BY tp.payment_method");
+    $stmtPay = $conn->prepare("SELECT tp.payment_method, COALESCE(SUM(amount),0) AS total FROM {$schema}.transaction_payment tp JOIN {$schema}.transaction t ON t.transaction_id=tp.transaction_id WHERE t.session_id = ? AND t.status = 'completed' GROUP BY tp.payment_method");
     $stmtPay->bind_param('s', $session_id);
     $stmtPay->execute();
     $rPay = $stmtPay->get_result();
@@ -188,7 +189,7 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
 
         // Stock left per menu, written once at the close so the history page (session/history.php) has it (A2-024).
         $stmtQty = $conn->prepare("UPDATE {$schema}.work_session_stock s
-            SET s.qty_end = GREATEST(0, s.qty_start - COALESCE((SELECT SUM(td.quantity) FROM {$schema}.`transaction` t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id WHERE t.session_id = s.session_id AND td.menu_id = s.menu_id), 0))
+            SET s.qty_end = GREATEST(0, s.qty_start - COALESCE((SELECT SUM(" . trxNetQty('td') . ") FROM {$schema}.`transaction` t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id WHERE t.session_id = s.session_id AND t.status = 'completed' AND td.menu_id = s.menu_id), 0))
             WHERE s.session_id = ?");
         $stmtQty->bind_param('s', $session_id);
         $stmtQty->execute();

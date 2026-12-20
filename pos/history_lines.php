@@ -55,6 +55,8 @@ function posHistoryBuildLines(array $rows): array {
             if (!isset($packageLineIndex[$key])) {
                 $packageLineIndex[$key] = count($lines);
                 $lines[] = [
+                    'detail_id'   => $row['detail_id'] ?? null, // any row of the package line: refund.php expands it to the whole line
+                    'refunded_quantity' => (int)($row['refunded'] ?? 0),
                     'menu_id'     => null,
                     'package_id'  => $row['package_id'],
                     'name'        => $row['package_name'],
@@ -70,6 +72,8 @@ function posHistoryBuildLines(array $rows): array {
         }
 
         $lines[] = [
+            'detail_id'   => $row['detail_id'] ?? null,
+            'refunded_quantity' => (int)($row['refunded'] ?? 0),
             'menu_id'     => $row['menu_id'],
             'package_id'  => null,
             'name'        => $row['menu_name'],

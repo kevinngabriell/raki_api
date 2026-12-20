@@ -51,7 +51,7 @@ function addPoints($conn, $schema, $input, object $decoded) {
     // A2-004: manual point adjustment is a manager action, limited to the manager's own outlets.
     requireManager($decoded);
     if (!is_array($input)) {
-        jsonResponse(400, 'Invalid JSON body');
+        jsonResponse(422, 'Invalid JSON body');
     }
     $target_user_id = $input['user_id']  ?? null;
     $company_id     = $input['company_id'] ?? null;
@@ -59,14 +59,14 @@ function addPoints($conn, $schema, $input, object $decoded) {
     $notes          = $input['notes'] ?? null;
 
     if (!$target_user_id || !$company_id || $points === null || !$notes) {
-        jsonResponse(400, 'user_id, company_id, points, and notes are required');
+        jsonResponse(422, 'user_id, company_id, points, and notes are required');
     }
 
     if ($points === 0) {
-        jsonResponse(400, 'points cannot be zero');
+        jsonResponse(422, 'points cannot be zero');
     }
     if (abs($points) > REWARD_MAX_ADJUSTMENT) {
-        jsonResponse(400, 'points must be between -' . REWARD_MAX_ADJUSTMENT . ' and ' . REWARD_MAX_ADJUSTMENT);
+        jsonResponse(422, 'points must be between -' . REWARD_MAX_ADJUSTMENT . ' and ' . REWARD_MAX_ADJUSTMENT);
     }
     $company_id = requireCompanyAccess($conn, $decoded, (string)$company_id);
 

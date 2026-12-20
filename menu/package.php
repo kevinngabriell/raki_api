@@ -32,7 +32,7 @@ function packageParseItems($raw): ?array {
         $raw = json_decode($raw, true);
     }
     if (!is_array($raw) || !$raw) {
-        jsonResponse(400, 'items must be a non-empty array');
+        jsonResponse(422, 'items must be a non-empty array');
     }
     $out = [];
     foreach (array_values($raw) as $i => $it) {
@@ -40,7 +40,7 @@ function packageParseItems($raw): ?array {
         if ($type === 'fixed') {
             $qty = (int)($it['qty'] ?? 1);
             if (empty($it['menu_id']) || $qty < 1 || $qty > 99) {
-                jsonResponse(400, "items[$i]: fixed needs menu_id and qty 1-99");
+                jsonResponse(422, "items[$i]: fixed needs menu_id and qty 1-99");
             }
             $out[] = ['type' => 'fixed', 'menu_id' => (string)$it['menu_id'], 'qty' => $qty];
         } elseif ($type === 'slot') {
@@ -48,18 +48,18 @@ function packageParseItems($raw): ?array {
             $pick = (int)($it['pick'] ?? 1);
             $name = trim((string)($it['name'] ?? ''));
             if ($name === '' || !$options || $pick < 1 || $pick > count($options)) {
-                jsonResponse(400, "items[$i]: slot needs name, options and pick between 1 and the number of options");
+                jsonResponse(422, "items[$i]: slot needs name, options and pick between 1 and the number of options");
             }
             $extras = [];
             foreach ((array)($it['extras'] ?? []) as $mid => $rupiah) {
                 if (!in_array((string)$mid, $options, true) || !is_numeric($rupiah) || $rupiah < 0) {
-                    jsonResponse(400, "items[$i]: extras must be rupiah (>= 0) for menus in options");
+                    jsonResponse(422, "items[$i]: extras must be rupiah (>= 0) for menus in options");
                 }
                 if ((int)$rupiah > 0) $extras[(string)$mid] = (int)$rupiah;
             }
             $out[] = ['type' => 'slot', 'name' => $name, 'pick' => $pick, 'options' => $options, 'extras' => (object)$extras];
         } else {
-            jsonResponse(400, "items[$i]: type must be fixed or slot");
+            jsonResponse(422, "items[$i]: type must be fixed or slot");
         }
     }
     return $out;
@@ -87,14 +87,14 @@ function packageAssertMenusExist($conn, $schema, array $ids): void {
 
 function packageTimeOrNull($v, string $field): ?string {
     if ($v === null || $v === '') return null;
-    if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', (string)$v)) jsonResponse(400, "$field must be HH:MM");
+    if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', (string)$v)) jsonResponse(422, "$field must be HH:MM");
     return (string)$v;
 }
 
 function packageDateOrNull($v, string $field): ?string {
     if ($v === null || $v === '') return null;
     $d = DateTime::createFromFormat('Y-m-d', (string)$v);
-    if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$field must be YYYY-MM-DD");
+    if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(422, "$field must be YYYY-MM-DD");
     return (string)$v;
 }
 
@@ -114,7 +114,7 @@ function packageExtraColumns(array $input, ?array $items): array {
     foreach (['sell_outlet', 'sell_abang', 'is_active', 'is_archived'] as $f) {
         if (isset($input[$f]) && $input[$f] !== '') {
             $v = filter_var($input[$f], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1]]);
-            if ($v === false) jsonResponse(400, "$f must be 0 or 1");
+            if ($v === false) jsonResponse(422, "$f must be 0 or 1");
             $add($f, 'i', $v);
         }
     }
@@ -128,7 +128,7 @@ function packageExtraColumns(array $input, ?array $items): array {
         $days = $input['available_days'];
         if (is_string($days)) $days = json_decode($days, true);
         if ($days !== null && $days !== [] && (!is_array($days) || array_diff(array_map('intval', $days), range(0, 6)))) {
-            jsonResponse(400, 'available_days must be an array of 0 (Minggu) .. 6 (Sabtu)');
+            jsonResponse(422, 'available_days must be an array of 0 (Minggu) .. 6 (Sabtu)');
         }
         $add('available_days', 's', $days ? json_encode(array_values(array_unique(array_map('intval', $days)))) : null);
     }
@@ -158,7 +158,7 @@ function packageImageUpload() {
         return [null, null];
     }
     if ($_FILES['image']['error'] !== UPLOAD_ERR_OK) {
-        jsonResponse(400, 'Upload error code: ' . $_FILES['image']['error']);
+        jsonResponse(422, 'Upload error code: ' . $_FILES['image']['error']);
     }
     try {
         return handle_menu_image_upload($_FILES['image'], 'package');
@@ -180,11 +180,11 @@ function createPackage($conn, $schema, $input, $username) {
     }
 
     if (!$package_name || (empty($menu_ids) && $items === null) || !is_array($menu_ids)) {
-        jsonResponse(400, 'package_name and menu_ids (array) or items are required');
+        jsonResponse(422, 'package_name and menu_ids (array) or items are required');
     }
 
     if ($package_price !== null && $package_price !== '' && !is_numeric($package_price)) {
-        jsonResponse(400, 'package_price must be numeric');
+        jsonResponse(422, 'package_price must be numeric');
     }
     $price_val = ($package_price !== null && $package_price !== '') ? (float)$package_price : null;
 
@@ -197,7 +197,7 @@ function createPackage($conn, $schema, $input, $username) {
     $dupResult = $stmt->get_result();
     if ($dupResult && $dupResult->num_rows > 0) {
         $stmt->close();
-        jsonResponse(400, 'Package name already exists');
+        jsonResponse(422, 'Package name already exists');
     }
     $stmt->close();
 
@@ -445,7 +445,7 @@ function getDetailPackage($conn, $schema, $package_id, bool $showAll = false) {
 function updatePackage($conn, $schema, $input, $username) {
     $package_id = trim((string)($input['package_id'] ?? ''));
     if ($package_id === '') {
-        apiReject($conn, '/menu/package.php', 'PUT', $username, 400, 'package_id is required');
+        apiReject($conn, '/menu/package.php', 'PUT', $username, 422, 'package_id is required');
     }
 
     $stmt = $conn->prepare("SELECT package_name, image_url, thumb_url FROM {$schema}.package WHERE package_id = ?");
@@ -468,7 +468,7 @@ function updatePackage($conn, $schema, $input, $username) {
     if (isset($input['package_name'])) {
         $name = trim((string)$input['package_name']);
         if ($name === '') {
-            apiReject($conn, '/menu/package.php', 'PUT', $username, 400, 'package_name cannot be empty');
+            apiReject($conn, '/menu/package.php', 'PUT', $username, 422, 'package_name cannot be empty');
         }
         if ($name !== $existing['package_name']) {
             $stmt = $conn->prepare("SELECT package_id FROM {$schema}.package WHERE package_name = ? AND package_id <> ?");
@@ -480,7 +480,7 @@ function updatePackage($conn, $schema, $input, $username) {
             $taken = $stmt->get_result()->num_rows > 0;
             $stmt->close();
             if ($taken) {
-                apiReject($conn, '/menu/package.php', 'PUT', $username, 400, 'Package name already exists');
+                apiReject($conn, '/menu/package.php', 'PUT', $username, 422, 'Package name already exists');
             }
         }
         $fields[] = "package_name = ?";
@@ -489,14 +489,14 @@ function updatePackage($conn, $schema, $input, $username) {
     }
     if (isset($input['package_price']) && $input['package_price'] !== '') {
         if (!is_numeric($input['package_price']) || (float)$input['package_price'] < 0) {
-            apiReject($conn, '/menu/package.php', 'PUT', $username, 400, 'package_price must be a non-negative number');
+            apiReject($conn, '/menu/package.php', 'PUT', $username, 422, 'package_price must be a non-negative number');
         }
         $fields[] = "package_price = ?";
         $types .= 'd';
         $values[] = (float)$input['package_price'];
     }
 
-    // Validate the menu list up front so bad input is a 400, not a rolled-back 500.
+    // Validate the menu list up front so bad input is a 422, not a rolled-back 500.
     $items = packageParseItems($input['items'] ?? null);
     $menuIdsSent = array_key_exists('menu_ids', $input); // sent by the client, not worked out from items
     $menu_ids = packageMenuIds($input['menu_ids'] ?? null);
@@ -509,7 +509,7 @@ function updatePackage($conn, $schema, $input, $username) {
     if ($menu_ids !== null) {
         // A package made only of "pick one" slots has no fixed menus, so an empty list is right when it comes from items (A3-015).
         if (!is_array($menu_ids) || (empty($menu_ids) && ($menuIdsSent || $items === null))) {
-            apiReject($conn, '/menu/package.php', 'PUT', $username, 400, 'menu_ids must be a non-empty array');
+            apiReject($conn, '/menu/package.php', 'PUT', $username, 422, 'menu_ids must be a non-empty array');
         }
         $menu_ids = array_values(array_map('strval', $menu_ids));
         packageAssertMenusExist($conn, $schema, $menu_ids);
@@ -539,7 +539,7 @@ function updatePackage($conn, $schema, $input, $username) {
     }
 
     if (empty($fields) && $menu_ids === null) {
-        apiReject($conn, '/menu/package.php', 'PUT', $username, 400, 'No fields provided for update');
+        apiReject($conn, '/menu/package.php', 'PUT', $username, 422, 'No fields provided for update');
     }
 
     mysqli_begin_transaction($conn);
@@ -620,7 +620,7 @@ function updatePackage($conn, $schema, $input, $username) {
 
 function deletePackage($conn, $schema, $package_id, $username) {
     if (!$package_id) {
-        apiReject($conn, '/menu/package.php', 'DELETE', $username, 400, 'package_id is required');
+        apiReject($conn, '/menu/package.php', 'DELETE', $username, 422, 'package_id is required');
     }
 
     $stmt = $conn->prepare("SELECT image_url, thumb_url FROM {$schema}.package WHERE package_id = ?");

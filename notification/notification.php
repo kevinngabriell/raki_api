@@ -1,6 +1,7 @@
 <?php
 
 require_once(__DIR__ . '/../connection/db.php');
+require_once __DIR__ . '/../transaction/lib.php';
 require_once(__DIR__ . '/../vendor/autoload.php');
 require_once(__DIR__ . '/../general.php');
 require_once(__DIR__ . '/../config.php');
@@ -174,24 +175,14 @@ if ($isHttp) {
     requireCronSecret();
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        http_response_code(405);
-        echo json_encode([
-            'status_code'    => 405,
-            'status_message' => 'Method not allowed. Use GET.',
-        ]);
-        exit;
+        jsonResponse(405, 'Method not allowed. Use GET.');
     }
 
     // ?debug=1 skips the Saturday-21:00 window; only outside production (A3-001).
     $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
 
     if (!$isDebug && !($dayOfWeek === 6 && $hour === 21)) {
-        http_response_code(403);
-        echo json_encode([
-            'status_code'    => 403,
-            'status_message' => 'WhatsApp recap can only be sent on Saturday at 21:00 WIB.',
-        ]);
-        exit;
+        jsonResponse(403, 'WhatsApp recap can only be sent on Saturday at 21:00 WIB.');
     }
 }
 
@@ -212,9 +203,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
     $sqlPhone = "SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?";
     $stmtPhone = $conn->prepare($sqlPhone);
     if (!$stmtPhone) {
-        http_response_code(500);
-        echo json_encode(['status_code' => 500, 'status_message' => 'Database error: unable to prepare phone query.']);
-        exit;
+        jsonResponse(500, 'Database error: unable to prepare phone query.');
     }
     $stmtPhone->bind_param('s', $companyId);
     $stmtPhone->execute();
@@ -223,9 +212,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
     $stmtPhone->close();
 
     if (!$rowPhone || empty($rowPhone['pic_contact'])) {
-        http_response_code(404);
-        echo json_encode(['status_code' => 404, 'status_message' => 'PIC WhatsApp number not found for this company_id.']);
-        exit;
+        jsonResponse(404, 'PIC WhatsApp number not found for this company_id.');
     }
 
     $targets[] = [
@@ -243,8 +230,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
         if ($isCli) {
             echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR: {$msg}\n";
         } else {
-            http_response_code(500);
-            echo json_encode(['status_code' => 500, 'status_message' => $msg]);
+            jsonResponse(500, $msg);
         }
         exit;
     }
@@ -268,8 +254,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
         if ($isCli) {
             echo "[" . $now->format('Y-m-d H:i:s') . "] WARNING: {$msg}\n";
         } else {
-            http_response_code(404);
-            echo json_encode(['status_code' => 404, 'status_message' => $msg]);
+            jsonResponse(404, $msg);
         }
         exit;
     }
@@ -312,10 +297,11 @@ foreach ($targets as $target) {
                 t.transaction_id,
                 t.created_by,
                 t.total_amount,
-                SUM(td.quantity) AS cups
+                SUM(" . trxNetQty('td') . ") AS cups
             FROM {$schema}.transaction t
             JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
             WHERE t.company_id = ?
+              AND t.status = 'completed'
               AND " . businessNonCupSql("td.menu_id") . "
               AND t.transaction_date >= DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY) AND t.transaction_date < DATE_ADD(DATE_SUB(CURDATE(), INTERVAL WEEKDAY(CURDATE()) DAY), INTERVAL 7 DAY)
             GROUP BY t.transaction_id, t.created_by, t.total_amount
@@ -426,12 +412,7 @@ if ($isCli) {
         ? 'WhatsApp recap processed. Check per-company results.'
         : 'Failed to send WhatsApp recap for all companies.';
 
-    http_response_code($statusCode);
-    echo json_encode([
-        'status_code'    => $statusCode,
-        'status_message' => $statusMessage,
-        'results'        => $results,
-    ]);
+    jsonResponse($statusCode, $statusMessage, ['results' => $results]);
 }
 
 exit;

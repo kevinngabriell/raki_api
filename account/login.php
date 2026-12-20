@@ -11,13 +11,29 @@ const LOGIN_MAX_FAILS_PER_USER = 5;
 const LOGIN_MAX_FAILS_PER_IP   = 30;
 const LOGIN_WINDOW_SECONDS     = 15 * 60;
 
+/**
+ * A1-027: a login refused because of a lockout is audited once per lockout window and subject, not once per request, so an attacker
+ * hammering a locked account cannot flood the audit table. The "once" is the rate limiter itself (one allowed hit per window).
+ */
+function loginAuditLockout(mysqli $conn, string $username, int $byUser, int $byIp): void {
+    if ($byUser <= 0 && $byIp <= 0) {
+        return;
+    }
+    $scope = $byUser > 0 ? 'account' : 'IP';
+    $subject = $byUser > 0 ? $username : getUserIP();
+    if (RateLimiter::hit(RateLimiter::key('login_lock_audit_' . $scope, $subject), 1, LOGIN_WINDOW_SECONDS) === 0) {
+        auditLog($conn, null, 'login.locked', 'user', mb_substr($username, 0, 100), null, null, 'locked by ' . $scope . ', retry after ' . max($byUser, $byIp) . 's');
+    }
+}
+
 /** Counts one failed login against the account and the IP; answers 429 if that tipped it over. */
-function loginRegisterFailure(string $userKey, string $ipKey): void {
+function loginRegisterFailure(mysqli $conn, string $username, string $userKey, string $ipKey): void {
     $a = RateLimiter::hit($userKey, LOGIN_MAX_FAILS_PER_USER, LOGIN_WINDOW_SECONDS);
     $b = RateLimiter::hit($ipKey, LOGIN_MAX_FAILS_PER_IP, LOGIN_WINDOW_SECONDS);
     if (random_int(1, 200) === 1) {
         RateLimiter::purge();
     }
+    loginAuditLockout($conn, $username, $a, $b);
     RateLimiter::enforce(max($a, $b));
 }
 
@@ -30,19 +46,20 @@ function login(array $input){
     $password = is_string($input['password'] ?? null) ? $input['password'] : '';
 
     if ($username === '' || $password === '') {
-        jsonResponse(400, 'Username and password are required');
+        jsonResponse(422, 'Username and password are required');
     }
     if (strlen($username) > 100 || strlen($password) > 1024) {
+        auditLog($conn, null, 'login.failed', 'user', mb_substr($username, 0, 100), null, null, 'input too long');
         jsonResponse(401, 'Invalid credentials');
     }
 
     // A1-004: lock out brute force per account (5 failures / 15 min) and per IP (30 failures / 15 min).
     $userKey = RateLimiter::key('login_user', $username);
     $ipKey   = RateLimiter::key('login_ip', getUserIP());
-    RateLimiter::enforce(max(
-        RateLimiter::blocked($userKey, LOGIN_MAX_FAILS_PER_USER, LOGIN_WINDOW_SECONDS),
-        RateLimiter::blocked($ipKey, LOGIN_MAX_FAILS_PER_IP, LOGIN_WINDOW_SECONDS)
-    ));
+    $lockedUser = RateLimiter::blocked($userKey, LOGIN_MAX_FAILS_PER_USER, LOGIN_WINDOW_SECONDS);
+    $lockedIp   = RateLimiter::blocked($ipKey, LOGIN_MAX_FAILS_PER_IP, LOGIN_WINDOW_SECONDS);
+    loginAuditLockout($conn, $username, $lockedUser, $lockedIp);
+    RateLimiter::enforce(max($lockedUser, $lockedIp));
 
     $appId = ACCOUNT_RAKI_APP_ID;
     $stmt = $conn->prepare("SELECT user_id, username, password, company_id, app_role_id, account_status
@@ -65,7 +82,9 @@ function login(array $input){
             'error_message' => 'Invalid credentials',
             'user_identifier' => $username,
         ]);
-        loginRegisterFailure($userKey, $ipKey);
+        // A1-027: failed logins go to the audit trail too (the reason stays server side; the response is the same either way).
+        auditLog($conn, null, 'login.failed', 'user', mb_substr($username, 0, 100), null, null, $row === null ? 'unknown username' : 'wrong password');
+        loginRegisterFailure($conn, $username, $userKey, $ipKey);
         jsonResponse(401, 'Invalid credentials');
     }
     RateLimiter::clear($userKey);
@@ -85,6 +104,7 @@ function login(array $input){
             'error_message' => 'Login blocked, account_status=' . $row['account_status'],
             'user_identifier' => $username,
         ]);
+        auditLog($conn, ['username' => $row['username'], 'role' => $row['app_role_id'], 'company_id' => $row['company_id']], 'login.blocked', 'user', (string)$row['user_id'], null, null, 'account_status=' . $row['account_status']);
         jsonResponse(403, $blockedMessage);
     }
 
@@ -94,6 +114,9 @@ function login(array $input){
         'username'   => $row['username'],
         'company_id' => $row['company_id'],
     ]);
+
+    // A1-027: structured trail of successful logins (who, when, from which IP). Never throws.
+    auditLog($conn, ['username' => $row['username'], 'role' => $row['app_role_id'], 'company_id' => $row['company_id']], 'login.success', 'user', (string)$row['user_id']);
 
     Response::success([
         'token' => $jwt,

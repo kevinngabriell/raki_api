@@ -27,7 +27,7 @@ const MENU_FLAG_FIELDS = ['sell_outlet', 'sell_abang', 'sugar_ice', 'is_archived
 function menuFlag($conn, $value, string $field, string $method, $username): int {
     $flag = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1]]);
     if ($flag === false) {
-        menuError($conn, 400, "$field must be 0 or 1", $method, $username);
+        menuError($conn, 422, "$field must be 0 or 1", $method, $username);
     }
     return $flag;
 }
@@ -71,13 +71,13 @@ function createMenu($conn, $schema, $input, $username) {
     $price       = $input['price']       ?? ($_POST['price']       ?? null);
 
     if ($menu_name === null || $menu_name === '' || $category_id === null || $category_id === '') {
-        menuError($conn, 400, 'menu_name and category_id are required', 'POST', $username);
+        menuError($conn, 422, 'menu_name and category_id are required', 'POST', $username);
     }
 
     $price_val = null;
     if ($price !== null && $price !== '') {
         if (!is_numeric($price) || (float)$price < 0) {
-            menuError($conn, 400, 'price must be a non-negative number', 'POST', $username);
+            menuError($conn, 422, 'price must be a non-negative number', 'POST', $username);
         }
         $price_val = (float)$price;
     }
@@ -87,7 +87,7 @@ function createMenu($conn, $schema, $input, $username) {
     }
 
     if (menuNameTaken($conn, $schema, $menu_name)) {
-        menuError($conn, 400, 'Menu already exists in database', 'POST', $username);
+        menuError($conn, 422, 'Menu already exists in database', 'POST', $username);
     }
 
     $menuID = "menu" . bin2hex(random_bytes(8));
@@ -237,7 +237,7 @@ function getDetailMenu($conn, $schema, $menu_id, $showAll = false, $channel = nu
 
 function updateMenu($conn, $schema, $input, $username) {
     if (!isset($input['menu_id'])) {
-        menuError($conn, 400, 'Missing required fields (menu_id)', 'PUT', $username);
+        menuError($conn, 422, 'Missing required fields (menu_id)', 'PUT', $username);
     }
 
     $menu_id = $input['menu_id'];
@@ -262,10 +262,10 @@ function updateMenu($conn, $schema, $input, $username) {
     if (isset($input['menu_name'])) {
         $menu_name = trim((string)$input['menu_name']);
         if ($menu_name === '') {
-            menuError($conn, 400, 'menu_name cannot be empty', 'PUT', $username);
+            menuError($conn, 422, 'menu_name cannot be empty', 'PUT', $username);
         }
         if ($menu_name !== $existing['menu_name'] && menuNameTaken($conn, $schema, $menu_name, $menu_id)) {
-            menuError($conn, 400, 'Menu already exists in database', 'PUT', $username);
+            menuError($conn, 422, 'Menu already exists in database', 'PUT', $username);
         }
         $updates[] = "menu_name = ?";
         $types .= 's';
@@ -281,7 +281,7 @@ function updateMenu($conn, $schema, $input, $username) {
     }
     if (isset($input['price']) && $input['price'] !== '') {
         if (!is_numeric($input['price']) || (float)$input['price'] < 0) {
-            menuError($conn, 400, 'price must be a non-negative number', 'PUT', $username);
+            menuError($conn, 422, 'price must be a non-negative number', 'PUT', $username);
         }
         $updates[] = "price = ?";
         $types .= 'd';
@@ -303,7 +303,7 @@ function updateMenu($conn, $schema, $input, $username) {
     if (isset($input['is_active'])) {
         $flag = filter_var($input['is_active'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1]]);
         if ($flag === false) {
-            menuError($conn, 400, 'is_active must be 0 or 1', 'PUT', $username);
+            menuError($conn, 422, 'is_active must be 0 or 1', 'PUT', $username);
         }
         $updates[] = "is_active = ?";
         $types .= 'i';
@@ -327,7 +327,7 @@ function updateMenu($conn, $schema, $input, $username) {
     }
 
     if (empty($updates)) {
-        menuError($conn, 400, 'No fields provided for update', 'PUT', $username);
+        menuError($conn, 422, 'No fields provided for update', 'PUT', $username);
     }
 
     $updates[] = "updated_by = ?";
@@ -370,7 +370,7 @@ function updateMenu($conn, $schema, $input, $username) {
 
 function deleteMenu($conn, $schema, $menu_id, $username) {
     if ($menu_id === null || $menu_id === '') {
-        menuError($conn, 400, 'Missing required fields (menu_id)', 'DELETE', $username);
+        menuError($conn, 422, 'Missing required fields (menu_id)', 'DELETE', $username);
     }
 
     $stmt = $conn->prepare("SELECT menu_id, image_url, thumb_url FROM {$schema}.menu WHERE menu_id = ?");

@@ -84,14 +84,14 @@ function requestPasswordResetOTP($conn, array $input)
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('reset_request_ip', getUserIP()), 10, 3600));
 
     if ($typedUsername === '' && $typedPhone === '') {
-        jsonResponse(400, 'Username or phone_number is required');
+        jsonResponse(422, 'Username or phone_number is required');
     }
     if ($typedUsername !== '' && $typedPhone !== '') {
-        jsonResponse(400, 'Send either username or phone_number, not both');
+        jsonResponse(422, 'Send either username or phone_number, not both');
     }
     if ($typedPhone !== '' && accountNormalizePhone($typedPhone) === null) {
         // About the input only (not about any account): a malformed number can never match anything.
-        jsonResponse(400, 'phone_number is not a valid WhatsApp number');
+        jsonResponse(422, 'phone_number is not a valid WhatsApp number');
     }
 
     $user = findResetAccount($conn, $coreSchema, $appId, $typedUsername, $typedPhone);
@@ -183,7 +183,7 @@ function requestPasswordResetOTP($conn, array $input)
 /** The one answer for a wrong, unknown, expired or unusable code (B1): nothing says which of those it was. */
 function resetInvalidOtp(): never
 {
-    jsonResponse(400, 'Invalid OTP');
+    jsonResponse(422, 'Invalid OTP');
 }
 
 function resetTooManyAttempts(): never
@@ -204,10 +204,10 @@ function verifyPasswordResetOTP($conn, array $input)
     $otp           = is_string($input['otp'] ?? null) || is_int($input['otp'] ?? null) ? (string)$input['otp'] : '';
 
     if (($typedUsername === '' && $typedPhone === '') || $otp === '') {
-        jsonResponse(400, 'Username or phone_number, and OTP are required');
+        jsonResponse(422, 'Username or phone_number, and OTP are required');
     }
     if ($typedUsername !== '' && $typedPhone !== '') {
-        jsonResponse(400, 'Send either username or phone_number, not both');
+        jsonResponse(422, 'Send either username or phone_number, not both');
     }
     $subject = $typedUsername !== '' ? $typedUsername : (accountNormalizePhone($typedPhone) ?? $typedPhone);
 
@@ -221,7 +221,7 @@ function verifyPasswordResetOTP($conn, array $input)
 
     if (!resetEligibleAccount($user)) {
         // No such account (or one that can never have been sent a code). Behave like a real account whose code is being guessed:
-        // 400 for the first wrong tries, 429 once the third is used, so the two cannot be told apart by guessing.
+        // 422 for the first wrong tries, 429 once the third is used, so the two cannot be told apart by guessing.
         $ghostLeft = RateLimiter::hit(RateLimiter::key('reset_verify_ghost', $subject), ACCOUNT_RESET_OTP_MAX_ATTEMPTS - 1, ACCOUNT_RESET_OTP_TTL_SECONDS);
         $ghostLeft > 0 ? resetTooManyAttempts() : resetInvalidOtp();
     }
@@ -326,15 +326,15 @@ function resetPassword($conn, array $input)
     $newPassword = is_string($input['new_password'] ?? null) ? $input['new_password'] : '';
 
     if ($resetToken === '' || $newPassword === '') {
-        jsonResponse(400, 'Reset token and new password are required');
+        jsonResponse(422, 'Reset token and new password are required');
     }
 
     if (($policy = authPasswordPolicyError($newPassword)) !== null) {
-        jsonResponse(400, $policy, ['reason' => strlen($newPassword) < AUTH_PASSWORD_MIN_BYTES ? 'too_short' : 'too_long']);
+        jsonResponse(422, $policy, ['reason' => strlen($newPassword) < AUTH_PASSWORD_MIN_BYTES ? 'too_short' : 'too_long']);
     }
 
     if (accountIsBlockedPassword($newPassword)) {
-        jsonResponse(400, 'Password ini tidak boleh dipakai. Buat password lain.', ['reason' => 'blocked_password']);
+        jsonResponse(422, 'Password ini tidak boleh dipakai. Buat password lain.', ['reason' => 'blocked_password']);
     }
 
     try {

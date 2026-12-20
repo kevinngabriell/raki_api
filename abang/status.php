@@ -140,14 +140,14 @@ try {
             if (!$company_id) {
                 logApiError($conn, [
                     'error_level'     => 'error',
-                    'http_status'     => 400,
+                    'http_status'     => 422,
                     'endpoint'        => '/abang/status.php',
                     'method'          => $method,
                     'error_message'   => 'company_id is required',
                     'user_identifier' => $decoded->username ?? null,
                     'company_id'      => null,
                 ]);
-                jsonResponse(400, 'company_id is required');
+                jsonResponse(422, 'company_id is required');
             }
 
             requireCompanyAccess($conn, $decoded, $company_id);

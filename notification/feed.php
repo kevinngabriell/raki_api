@@ -59,7 +59,7 @@ try {
             $before = isset($_GET['before']) && is_string($_GET['before']) ? trim($_GET['before']) : '';
             if ($before !== '') {
                 $b = DateTime::createFromFormat('Y-m-d H:i:s', $before);
-                if (!$b || $b->format('Y-m-d H:i:s') !== $before) jsonResponse(400, 'before harus berformat YYYY-MM-DD HH:MM:SS');
+                if (!$b || $b->format('Y-m-d H:i:s') !== $before) jsonResponse(422, 'before harus berformat YYYY-MM-DD HH:MM:SS');
                 $pageWhere .= ' AND created_at < ?';
                 $params[] = $before;
                 $pageTypes .= 's';
@@ -86,7 +86,7 @@ try {
             $ptypes = $types . 's';
             if (empty($inp['all'])) {
                 $ids = array_values(array_filter(array_map('strval', (array)($inp['ids'] ?? []))));
-                if (!$ids) jsonResponse(400, 'ids (array) or all: true is required');
+                if (!$ids) jsonResponse(422, 'ids (array) or all: true is required');
                 [$iin, $itypes] = accessInList($ids);
                 $where .= " AND notification_id IN ($iin)";
                 $params = array_merge($params, $ids);

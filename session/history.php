@@ -17,12 +17,12 @@ try {
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') jsonResponse(405, 'Method Not Allowed');
 
     $username = trim((string)($_GET['username'] ?? ''));
-    if ($username === '') jsonResponse(400, 'username wajib diisi');
+    if ($username === '') jsonResponse(422, 'username wajib diisi');
     $start = $_GET['start_date'] ?? date('Y-m-d', strtotime('-30 days'));
     $end = $_GET['end_date'] ?? date('Y-m-d');
     foreach ([['start_date', $start], ['end_date', $end]] as [$f, $v]) {
         $d = DateTime::createFromFormat('Y-m-d', (string)$v);
-        if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$f harus berformat YYYY-MM-DD");
+        if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(422, "$f harus berformat YYYY-MM-DD");
     }
 
     // The abang must belong to an outlet the caller may see.

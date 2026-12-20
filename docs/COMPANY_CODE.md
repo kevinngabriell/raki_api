@@ -22,7 +22,7 @@ Respons sukses (201) memakai pesan sesuai jenis akun dan menyertakan `account_ty
 - `mitra`: "Pendaftaran berhasil. Tim Movira akan memverifikasi akun kamu sebelum bisa dipakai."
 - `abang`: "Pendaftaran berhasil. Akun kamu menunggu persetujuan owner outlet."
 
-Error (400), pesan siap tampil:
+Error (422), pesan siap tampil:
 - Kode kosong: "Masukkan kode perusahaan dari owner outlet kamu."
 - Kode tidak ditemukan: "Kode perusahaan tidak ditemukan. Cek lagi kode dari owner outlet kamu."
 - Kode nonaktif: "Kode perusahaan ini sudah tidak aktif. Minta kode terbaru ke owner outlet kamu."

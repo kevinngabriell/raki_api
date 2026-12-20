@@ -12,14 +12,14 @@ function createCategory($conn, $schema, $input, $username) {
     if ($category_name === null || $category_name === '') {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/category.php',
             'method'        => 'POST',
             'error_message' => 'category_name is required',
             'user_identifier' => $username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Category name is required');
+        jsonResponse(422, 'Category name is required');
     }
 
     $stmt = $conn->prepare("SELECT category_id FROM {$schema}.category_menu WHERE category_name = ?");
@@ -43,14 +43,14 @@ function createCategory($conn, $schema, $input, $username) {
         $stmt->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/category.php',
             'method'        => 'POST',
             'error_message' => 'Category already exists in database',
             'user_identifier' => $username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Category already exists in database');
+        jsonResponse(422, 'Category already exists in database');
     }
     $stmt->close();
 
@@ -170,7 +170,7 @@ function updateCategory($conn, $schema, $input, $username) {
     $category_name = trim((string)($input['category_name'] ?? ''));
 
     if ($category_id === '' || $category_name === '') {
-        apiReject($conn, '/menu/category.php', 'PUT', $username, 400, 'Missing required fields (category_id and category_name)');
+        apiReject($conn, '/menu/category.php', 'PUT', $username, 422, 'Missing required fields (category_id and category_name)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.category_menu WHERE category_id = ?", $category_id) === 0) {
@@ -186,7 +186,7 @@ function updateCategory($conn, $schema, $input, $username) {
     $taken = $stmt->get_result()->num_rows > 0;
     $stmt->close();
     if ($taken) {
-        apiReject($conn, '/menu/category.php', 'PUT', $username, 400, 'Category already exists in database');
+        apiReject($conn, '/menu/category.php', 'PUT', $username, 422, 'Category already exists in database');
     }
 
     $now = getCurrentDateTimeJakarta();
@@ -206,7 +206,7 @@ function updateCategory($conn, $schema, $input, $username) {
 
 function deleteCategory($conn, $schema, $category_id, $username) {
     if ($category_id === null || $category_id === '') {
-        apiReject($conn, '/menu/category.php', 'DELETE', $username, 400, 'Missing required fields (category_id)');
+        apiReject($conn, '/menu/category.php', 'DELETE', $username, 422, 'Missing required fields (category_id)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.category_menu WHERE category_id = ?", $category_id) === 0) {

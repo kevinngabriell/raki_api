@@ -14,14 +14,14 @@ require_once 'lib.php';
 
 function expenseDate($v, string $f = 'expense_date'): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$v);
-    if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(400, "$f harus berformat YYYY-MM-DD");
+    if (!$d || $d->format('Y-m-d') !== $v) jsonResponse(422, "$f harus berformat YYYY-MM-DD");
     return $v;
 }
 
 function expenseFields(array $in): array {
     $category = trim((string)($in['category'] ?? ''));
-    if (!in_array($category, FINANCE_CATEGORIES, true)) jsonResponse(400, 'category harus salah satu: ' . implode(', ', FINANCE_CATEGORIES));
-    if (!isset($in['amount']) || !is_numeric($in['amount']) || (int)$in['amount'] <= 0) jsonResponse(400, 'amount harus lebih dari 0');
+    if (!in_array($category, FINANCE_CATEGORIES, true)) jsonResponse(422, 'category harus salah satu: ' . implode(', ', FINANCE_CATEGORIES));
+    if (!isset($in['amount']) || !is_numeric($in['amount']) || (int)$in['amount'] <= 0) jsonResponse(422, 'amount harus lebih dari 0');
     $note = trim((string)($in['note'] ?? ''));
     return [$category, (int)$in['amount'], expenseDate($in['expense_date'] ?? null), $note === '' ? null : mb_substr($note, 0, 500)];
 }
@@ -80,7 +80,7 @@ try {
 
         case 'POST':
             $in = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($in)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($in)) jsonResponse(422, 'Invalid JSON body');
             $companyId = financeAssertScope($conn, $decoded, $in['company_id'] ?? null);
             [$category, $amount, $date, $note] = expenseFields($in);
             $id = 'exp' . bin2hex(random_bytes(8));
@@ -112,7 +112,7 @@ try {
 
         case 'PUT':
             $in = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($in)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($in)) jsonResponse(422, 'Invalid JSON body');
             $row = expenseFind($conn, $schema, $decoded, (string)($in['expense_id'] ?? ''));
             [$category, $amount, $date, $note] = expenseFields($in);
             $scope = ($in['scope'] ?? 'this') === 'forward' ? 'forward' : 'this';

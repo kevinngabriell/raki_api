@@ -45,27 +45,27 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
     if ($schema_name === null || $schema_name === "" || $qty === null || $qty < 1 || $bonus_nominal === null || $bonus_nominal < 1) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/bonus/schema.php',
             'method'        => 'POST',
             'error_message' => 'schema_name, qty, bonus_nominal are required',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'Schema name, qty, bonus nominal are required');
+        jsonResponse(422, 'Schema name, qty, bonus nominal are required');
     }
 
     if (!in_array($frequency, $allowed_frequencies, true)) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/bonus/schema.php',
             'method'        => 'POST',
             'error_message' => 'frequency must be one of: daily, weekly, monthly',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'frequency must be one of: daily, weekly, monthly');
+        jsonResponse(422, 'frequency must be one of: daily, weekly, monthly');
     }
 
     $qty = bonusWhole($qty);
@@ -73,14 +73,14 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
     $schema_name = is_string($schema_name) ? trim($schema_name) : $schema_name;
     $problem = bonusSchemaError($schema_name, $qty, $bonus_nominal, $frequency);
     if ($problem !== null) {
-        jsonResponse(400, $problem);
+        jsonResponse(422, $problem);
     }
 
     // Duplicates are looked for in THIS outlet and frequency only: another outlet having the same name or target was blocking this one.
     if (bonusSchemaExists($conn, $schema, (string)$company_id, $frequency, $schema_name, $qty)) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/bonus/schema.php',
             'method'        => 'POST',
             'error_message' => 'Bonus schema has already exists in database',
@@ -203,17 +203,17 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
     $qty = isset($input['qty']) ? bonusWhole($input['qty']) : null;
     $bonus_nominal = isset($input['bonus_nominal']) ? bonusWhole($input['bonus_nominal']) : null;
     if ((isset($input['qty']) && $qty === null) || (isset($input['bonus_nominal']) && $bonus_nominal === null)) {
-        jsonResponse(400, 'qty dan bonus_nominal harus bilangan bulat');
+        jsonResponse(422, 'qty dan bonus_nominal harus bilangan bulat');
     }
     $is_active = isset($input['is_active']) ? (int)$input['is_active'] : null;
 
     if (!$schema_id) {
-        jsonResponse(400, 'schema_id is required');
+        jsonResponse(422, 'schema_id is required');
     }
 
     $allowed_frequencies = ['daily', 'weekly', 'monthly'];
     if ($frequency !== null && !in_array($frequency, $allowed_frequencies, true)) {
-        jsonResponse(400, 'frequency must be one of: daily, weekly, monthly');
+        jsonResponse(422, 'frequency must be one of: daily, weekly, monthly');
     }
 
     $check_stmt = $conn->prepare("SELECT schema_id, schema_name, qty, bonus_nominal, frequency FROM {$schema}.bonus_schema WHERE schema_id = ? AND company_id = ?");
@@ -232,7 +232,7 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
     $mFreq = $frequency ?? $existing['frequency'];
     $problem = bonusSchemaError($mName, $mQty, $mNominal, $mFreq);
     if ($problem !== null) {
-        jsonResponse(400, $problem);
+        jsonResponse(422, $problem);
     }
     if (bonusSchemaExists($conn, $schema, (string)$company_id, $mFreq, $mName, $mQty, $schema_id)) {
         jsonResponse(409, 'Bonus schema has already exists in database');
@@ -269,7 +269,7 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
     }
 
     if (empty($setFields)) {
-        jsonResponse(400, 'No fields provided for update');
+        jsonResponse(422, 'No fields provided for update');
     }
 
     $setClause = implode(', ', $setFields);
@@ -299,7 +299,7 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
 
 function deleteBonusSchema($conn, $schema, $schema_id, $company_id){
     if (!$schema_id) {
-        jsonResponse(400, 'schema_id is required');
+        jsonResponse(422, 'schema_id is required');
     }
 
     $check_stmt = $conn->prepare("SELECT schema_id FROM {$schema}.bonus_schema WHERE schema_id = ? AND company_id = ?");

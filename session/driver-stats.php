@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -44,7 +45,7 @@ function getDriverStats(mysqli $conn, string $schema, string $company_id, string
     $todayDate = $today->format('Y-m-d');
 
     // ── 1. Cup sold this week ──────────────────────────────────────────────────
-    $stmtCup = $conn->prepare("SELECT COALESCE(SUM(total_item), 0) AS cup_sold FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date BETWEEN ? AND ?");
+    $stmtCup = $conn->prepare("SELECT COALESCE(SUM(" . trxNetTotalItem('`transaction`') . "), 0) AS cup_sold FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date BETWEEN ? AND ? AND status = 'completed'");
     $stmtCup->bind_param('ssss', $company_id, $username, $weekStart, $weekEnd);
     $stmtCup->execute();
     $cup_sold = (int)($stmtCup->get_result()->fetch_assoc()['cup_sold'] ?? 0);
@@ -52,7 +53,7 @@ function getDriverStats(mysqli $conn, string $schema, string $company_id, string
 
     // ── 2. Weekly daily breakdown ──────────────────────────────────────────────
     $dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    $stmtDaily = $conn->prepare("SELECT transaction_date AS trx_day, COALESCE(SUM(total_item), 0) AS cups FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date BETWEEN ? AND ? GROUP BY transaction_date ORDER BY trx_day ASC");
+    $stmtDaily = $conn->prepare("SELECT transaction_date AS trx_day, COALESCE(SUM(" . trxNetTotalItem('`transaction`') . "), 0) AS cups FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date BETWEEN ? AND ? AND status = 'completed' GROUP BY transaction_date ORDER BY trx_day ASC");
     $stmtDaily->bind_param('ssss', $company_id, $username, $weekStart, $weekEnd);
     $stmtDaily->execute();
     $rDaily = $stmtDaily->get_result();
@@ -119,7 +120,7 @@ function getDriverStats(mysqli $conn, string $schema, string $company_id, string
         : 0;
 
     // ── 4. Top product this week ───────────────────────────────────────────────
-    $stmtTop = $conn->prepare("SELECT m.menu_name, SUM(td.quantity) AS total_qty, SUM(td.subtotal) AS total_revenue FROM {$schema}.transaction_detail td JOIN {$schema}.menu m ON m.menu_id = td.menu_id JOIN {$schema}.transaction t ON t.transaction_id = td.transaction_id WHERE t.company_id = ? AND COALESCE(t.created_for, t.created_by) = ? AND t.transaction_date BETWEEN ? AND ? GROUP BY td.menu_id, m.menu_name ORDER BY total_qty DESC LIMIT 1");
+    $stmtTop = $conn->prepare("SELECT m.menu_name, SUM(" . trxNetQty('td') . ") AS total_qty, SUM(" . trxNetSubtotal('td') . ") AS total_revenue FROM {$schema}.transaction_detail td JOIN {$schema}.menu m ON m.menu_id = td.menu_id JOIN {$schema}.transaction t ON t.transaction_id = td.transaction_id WHERE t.company_id = ? AND t.status = 'completed' AND COALESCE(t.created_for, t.created_by) = ? AND t.transaction_date BETWEEN ? AND ? GROUP BY td.menu_id, m.menu_name ORDER BY total_qty DESC LIMIT 1");
     $stmtTop->bind_param('ssss', $company_id, $username, $weekStart, $weekEnd);
     $stmtTop->execute();
     $rTop = $stmtTop->get_result();
@@ -133,14 +134,14 @@ function getDriverStats(mysqli $conn, string $schema, string $company_id, string
     ] : null;
 
     // ── 5. Revenue today ───────────────────────────────────────────────────────
-    $stmtRev = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) AS revenue FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date = ?");
+    $stmtRev = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) AS revenue FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date = ? AND status = 'completed'");
     $stmtRev->bind_param('sss', $company_id, $username, $todayDate);
     $stmtRev->execute();
     $revenue_today = (int)($stmtRev->get_result()->fetch_assoc()['revenue'] ?? 0);
     $stmtRev->close();
 
     // ── 6. Cup sold today ──────────────────────────────────────────────────────
-    $stmtCupToday = $conn->prepare("SELECT COALESCE(SUM(total_item), 0) AS cup_today FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date = ?");
+    $stmtCupToday = $conn->prepare("SELECT COALESCE(SUM(" . trxNetTotalItem('`transaction`') . "), 0) AS cup_today FROM {$schema}.transaction WHERE company_id = ? AND COALESCE(created_for, created_by) = ? AND transaction_date = ? AND status = 'completed'");
     $stmtCupToday->bind_param('sss', $company_id, $username, $todayDate);
     $stmtCupToday->execute();
     $cup_sold_today = (int)($stmtCupToday->get_result()->fetch_assoc()['cup_today'] ?? 0);

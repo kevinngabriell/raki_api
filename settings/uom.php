@@ -10,14 +10,14 @@ function createUOM($conn, $schema, $input, $token_username) {
     if (!isset($input['uom_name'])) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/settings/uom.php',
             'method'        => 'POST',
             'error_message' => 'Missing required fields (uom_name)',
             'user_identifier' => $token_username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Missing required fields (uom_name)');
+        jsonResponse(422, 'Missing required fields (uom_name)');
     }
 
     $uom_name = $input['uom_name'];
@@ -42,7 +42,7 @@ function createUOM($conn, $schema, $input, $token_username) {
 
     if ($result && $result->num_rows > 0) {
         $stmt->close();
-        jsonResponse(400, 'Unit of measurement already exists in database');
+        jsonResponse(422, 'Unit of measurement already exists in database');
     }
     $stmt->close();
 
@@ -160,14 +160,14 @@ function updateUOM($conn, $schema, $input, $token_username) {
     if (!isset($input['uom_id']) || !isset($input['uom_name'])) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/settings/uom.php',
             'method'        => 'PUT',
             'error_message' => 'Missing required fields (uom_id and uom_name)',
             'user_identifier' => $token_username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Missing required fields (uom_id and uom_name)');
+        jsonResponse(422, 'Missing required fields (uom_id and uom_name)');
     }
 
     $uom_id = $input['uom_id'];
@@ -225,14 +225,14 @@ function deleteUOM($conn, $schema, $uom_id, $token_username) {
     if ($uom_id === null || $uom_id === '') {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/settings/uom.php',
             'method'        => 'DELETE',
             'error_message' => 'Missing required fields (uom_id)',
             'user_identifier' => $token_username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Missing required fields (uom_id)');
+        jsonResponse(422, 'Missing required fields (uom_id)');
     }
 
     $stmt = $conn->prepare("SELECT uom_id FROM {$schema}.unit_of_measurement WHERE uom_id = ?");

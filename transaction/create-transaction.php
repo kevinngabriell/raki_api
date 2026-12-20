@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../core/Money.php';
+require_once __DIR__ . '/../transaction/lib.php';
 // createTransaction() lives here so both POST /transaction/index.php and the offline batch sync
 // (POST /pos/sync.php) use the same sale logic. Only the router differs.
 
@@ -54,9 +55,9 @@ function offlineStockOverrun(mysqli $conn, string $schema, string $transaction_i
     $stmtLines->close();
 
     $stmtLeft = $conn->prepare(
-        "SELECT MAX(wss.qty_start) AS qty_start, COALESCE(SUM(td.quantity), 0) AS qty_before
+        "SELECT MAX(wss.qty_start) AS qty_start, COALESCE(SUM(" . trxNetQty('td') . "), 0) AS qty_before
          FROM {$schema}.work_session_stock wss
-         LEFT JOIN {$schema}.`transaction` t ON t.session_id = wss.session_id AND (t.created_at < ? OR (t.created_at = ? AND t.transaction_id < ?))
+         LEFT JOIN {$schema}.`transaction` t ON t.session_id = wss.session_id AND t.status = 'completed' AND (t.created_at < ? OR (t.created_at = ? AND t.transaction_id < ?))
          LEFT JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id AND td.menu_id = wss.menu_id
          WHERE wss.session_id = ? AND wss.menu_id = ?"
     );
@@ -115,14 +116,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     if (!$input || !isset($input['items']) || !is_array($input['items']) || count($input['items']) === 0) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/transaction/index.php',
             'method'        => 'POST',
             'error_message' => 'Invalid payload. Require non-empty items array.',
             'user_identifier' => $username ?? null,
             'company_id'      => $token_company_id ?? null,
         ]);
-        txnRespond(400, 'Invalid payload. Require non-empty items array.');
+        txnRespond(422, 'Invalid payload. Require non-empty items array.');
     }
 
     // Prefer client-supplied company_id, but fall back to the company_id mapped to
@@ -132,21 +133,21 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     if (!$company_id) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/transaction/index.php',
             'method'        => 'POST',
             'error_message' => 'company_id is required (not found in payload or token).',
             'user_identifier' => $username ?? null,
             'company_id'      => $token_company_id ?? null,
         ]);
-        txnRespond(400, 'company_id is required (not found in payload or token).');
+        txnRespond(422, 'company_id is required (not found in payload or token).');
     }
 
     // Acting on another outlet needs access to it (an Owner's own outlets); a Mitra / cashier stays in their company.
     $actor = (object)['role' => $role, 'username' => $username, 'company_id' => $token_company_id];
     if ($edit) {
         if ($company_id !== $edit['company_id']) {
-            txnRespond(400, 'company_id does not match the transaction');
+            txnRespond(422, 'company_id does not match the transaction');
         }
         $input['transaction_date'] = $input['transaction_date'] ?? $edit['transaction_date'];
     }
@@ -165,7 +166,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     if (!$edit && isset($input['client_transaction_id']) && is_string($input['client_transaction_id']) && trim($input['client_transaction_id']) !== '') {
         $client_transaction_id = strtolower(trim((string)$input['client_transaction_id']));
         if (!preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $client_transaction_id)) {
-            txnRespond(400, 'client_transaction_id harus berformat UUID');
+            txnRespond(422, 'client_transaction_id harus berformat UUID');
         }
         $stmtDup = $conn->prepare("SELECT transaction_id, transaction_date, total_amount, queue_number, stock_overrun FROM {$schema}.transaction WHERE company_id = ? AND client_transaction_id = ? LIMIT 1");
         $stmtDup->bind_param('ss', $company_id, $client_transaction_id);
@@ -196,14 +197,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         }
         $created_for = trim((string)($input['created_for'] ?? ''));
         if ($created_for === '') {
-            txnRespond(400, 'created_for (username abang) wajib diisi untuk bundle');
+            txnRespond(422, 'created_for (username abang) wajib diisi untuk bundle');
         }
         $stmtAb = $conn->prepare("SELECT 1 FROM {$coreSchema}.app_user WHERE username = ? AND company_id = ? AND app_role_id = ? LIMIT 1");
         $abangRole = ACCESS_ROLE_ABANG;
         $stmtAb->bind_param('sss', $created_for, $company_id, $abangRole);
         $stmtAb->execute();
         if (!$stmtAb->get_result()->fetch_row()) {
-            txnRespond(400, 'created_for bukan abang di outlet ini');
+            txnRespond(422, 'created_for bukan abang di outlet ini');
         }
         $stmtAb->close();
         $input['apply_promo'] = false;
@@ -215,7 +216,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $sell_start = $input['sell_start'] ?? null;
     $sell_end = $input['sell_end'] ?? null;
     if (!$time_ok($sell_start) || !$time_ok($sell_end)) {
-        txnRespond(400, 'sell_start / sell_end harus berformat HH:MM');
+        txnRespond(422, 'sell_start / sell_end harus berformat HH:MM');
     }
     $sell_start = $sell_start === '' ? null : $sell_start;
     $sell_end = $sell_end === '' ? null : $sell_end;
@@ -229,14 +230,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             $jakarta = new DateTimeZone('Asia/Jakarta');
             $occurred = (new DateTimeImmutable(trim((string)$input['occurred_at']), $jakarta))->setTimezone($jakarta);
         } catch (Exception $e) {
-            txnRespond(400, 'occurred_at harus berformat ISO 8601');
+            txnRespond(422, 'occurred_at harus berformat ISO 8601');
         }
         $nowTs = (new DateTimeImmutable('now', $jakarta))->getTimestamp();
         if ($occurred->getTimestamp() > $nowTs + OFFLINE_SYNC_FUTURE_TOLERANCE_SECONDS) {
-            txnRespond(400, 'occurred_at ada di masa depan');
+            txnRespond(422, 'occurred_at ada di masa depan');
         }
         if ($occurred->getTimestamp() < $nowTs - OFFLINE_SYNC_MAX_AGE_HOURS * 3600) {
-            txnRespond(400, 'occurred_at terlalu lama (maksimal ' . OFFLINE_SYNC_MAX_AGE_HOURS . ' jam)');
+            txnRespond(422, 'occurred_at terlalu lama (maksimal ' . OFFLINE_SYNC_MAX_AGE_HOURS . ' jam)');
         }
         $occurred_at = $occurred->format('Y-m-d H:i:s');
         // The promo and voucher checks below read the sale date from $input, so they must see the device time too.
@@ -247,13 +248,13 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $latitude = $input['latitude'] ?? null;
     $longitude = $input['longitude'] ?? null;
     if (($latitude === null) !== ($longitude === null)) {
-        txnRespond(400, 'latitude dan longitude harus dikirim bersamaan');
+        txnRespond(422, 'latitude dan longitude harus dikirim bersamaan');
     }
     if ($latitude !== null && (!is_numeric($latitude) || abs((float)$latitude) > 90)) {
-        txnRespond(400, 'Invalid latitude');
+        txnRespond(422, 'Invalid latitude');
     }
     if ($longitude !== null && (!is_numeric($longitude) || abs((float)$longitude) > 180)) {
-        txnRespond(400, 'Invalid longitude');
+        txnRespond(422, 'Invalid longitude');
     }
     $latitude = $latitude === null ? null : (float)$latitude;
     $longitude = $longitude === null ? null : (float)$longitude;
@@ -277,7 +278,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 try {
                     $transaction_date = (new DateTimeImmutable(trim((string)$rawDate), new DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
                 } catch (Exception $e) {
-                    txnRespond(400, 'transaction_date tidak valid');
+                    txnRespond(422, 'transaction_date tidak valid');
                 }
             }
             $keepsOwnDate = $edit && substr($transaction_date, 0, 10) === substr((string)$edit['transaction_date'], 0, 10);
@@ -285,10 +286,10 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 $day   = substr($transaction_date, 0, 10);
                 $today = substr($todayJakarta, 0, 10);
                 if ($day > $today) {
-                    txnRespond(400, 'transaction_date tidak boleh di masa depan');
+                    txnRespond(422, 'transaction_date tidak boleh di masa depan');
                 }
                 if ($day < date('Y-m-d', strtotime($today . ' -' . TXN_BACKDATE_MAX_DAYS . ' days'))) {
-                    txnRespond(400, 'transaction_date terlalu lama (maksimal ' . TXN_BACKDATE_MAX_DAYS . ' hari ke belakang)');
+                    txnRespond(422, 'transaction_date terlalu lama (maksimal ' . TXN_BACKDATE_MAX_DAYS . ' hari ke belakang)');
                 }
             }
         }
@@ -308,38 +309,38 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
     foreach ($items as $idx => $it) {
         if (!is_array($it)) {
-            txnRespond(400, "Invalid item at index $idx.");
+            txnRespond(422, "Invalid item at index $idx.");
         }
         $has_menu    = isset($it['menu_id']);
         $has_package = isset($it['package_id']);
         if (($has_menu && !is_string($it['menu_id'])) || ($has_package && !is_string($it['package_id']))) {
-            txnRespond(400, "Invalid item at index $idx. menu_id / package_id must be a string.");
+            txnRespond(422, "Invalid item at index $idx. menu_id / package_id must be a string.");
         }
 
         if (!$has_menu && !$has_package) {
             logApiError($conn, [
                 'error_level'   => 'error',
-                'http_status'   => 400,
+                'http_status'   => 422,
                 'endpoint'      => '/transaction/index.php',
                 'method'        => 'POST',
                 'error_message' => "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.",
                 'user_identifier' => $username ?? null,
                 'company_id'      => $token_company_id ?? null,
             ]);
-            txnRespond(400, "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.");
+            txnRespond(422, "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.");
         }
 
         if (!isset($it['quantity']) || !isset($it['unit_price'])) {
             logApiError($conn, [
                 'error_level'   => 'error',
-                'http_status'   => 400,
+                'http_status'   => 422,
                 'endpoint'      => '/transaction/index.php',
                 'method'        => 'POST',
                 'error_message' => "Invalid item at index $idx. Require quantity and unit_price.",
                 'user_identifier' => $username ?? null,
                 'company_id'      => $token_company_id ?? null,
             ]);
-            txnRespond(400, "Invalid item at index $idx. Require quantity and unit_price.");
+            txnRespond(422, "Invalid item at index $idx. Require quantity and unit_price.");
         }
 
         $quantity   = txnWholeNumber($it['quantity'], 1, TXN_MAX_QTY) ?? 0;
@@ -348,14 +349,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         if ($quantity <= 0 || $unit_price === null) {
             logApiError($conn, [
                 'error_level'   => 'error',
-                'http_status'   => 400,
+                'http_status'   => 422,
                 'endpoint'      => '/transaction/index.php',
                 'method'        => 'POST',
                 'error_message' => "Invalid item values at index $idx.",
                 'user_identifier' => $username ?? null,
                 'company_id'      => $token_company_id ?? null,
             ]);
-            txnRespond(400, "Invalid item values at index $idx.");
+            txnRespond(422, "Invalid item values at index $idx.");
         }
 
         // The price is always the server's menu/package price, never the device's (A2-003).
@@ -366,7 +367,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         if ($occurred_at !== null) {
             $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package, false);
             if ($server_price === null) {
-                txnRespond(400, $has_package
+                txnRespond(422, $has_package
                     ? "Paket tidak ditemukan: {$it['package_id']}"
                     : "Menu tidak ditemukan: {$it['menu_id']}");
             }
@@ -374,7 +375,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         } elseif (!$trust_client_price) {
             $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package);
             if ($server_price === null) {
-                txnRespond(400, $has_package
+                txnRespond(422, $has_package
                     ? "Paket tidak aktif atau tidak ditemukan: {$it['package_id']}"
                     : "Menu tidak aktif atau tidak ditemukan: {$it['menu_id']}");
             }
@@ -517,7 +518,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
                 promoLoadMenuInfo($conn, $schema, array_column($promo_lines, 'menu_id')), promoSaleDate($input['transaction_date'] ?? null, promoTodayJakarta()))
             : voucherRejected('not_found');
         if (!$ve['valid']) {
-            txnRespond(400, $ve['message'], ['reason' => $ve['reason']]);
+            txnRespond(422, $ve['message'], ['reason' => $ve['reason']]);
         }
         $voucher_discount = $ve['discount_amount'];
         promoApplyLineDiscounts($prepared_items, $ve['line_discounts'] ?? []);
@@ -554,11 +555,11 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $isFreeSale = (int)$total_amount === 0;
 
     if ($payments !== null && !is_array($payments)) {
-        txnRespond(400, 'Invalid payload. payments must be an array.');
+        txnRespond(422, 'Invalid payload. payments must be an array.');
     }
     if (!$payments) {
         if (!$isFreeSale) {
-            txnRespond(400, 'Invalid payload. Require payments array with at least one item.');
+            txnRespond(422, 'Invalid payload. Require payments array with at least one item.');
         }
         $payments = [];
     }
@@ -571,14 +572,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         if (!is_array($p) || !isset($p['payment_method']) || !isset($p['amount']) || !is_string($p['payment_method'])) {
             logApiError($conn, [
                 'error_level'   => 'error',
-                'http_status'   => 400,
+                'http_status'   => 422,
                 'endpoint'      => '/transaction/index.php',
                 'method'        => 'POST',
                 'error_message' => "Invalid payment at index $idx. Require payment_method and amount.",
                 'user_identifier' => $username ?? null,
                 'company_id'      => $token_company_id ?? null,
             ]);
-            txnRespond(400, "Invalid payment at index $idx. Require payment_method and amount.");
+            txnRespond(422, "Invalid payment at index $idx. Require payment_method and amount.");
         }
 
         $method = $p['payment_method'];
@@ -587,36 +588,36 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         if (!in_array($method, $allowed_methods, true)) {
             logApiError($conn, [
                 'error_level'   => 'error',
-                'http_status'   => 400,
+                'http_status'   => 422,
                 'endpoint'      => '/transaction/index.php',
                 'method'        => 'POST',
                 'error_message' => "Invalid payment_method at index $idx.",
                 'user_identifier' => $username ?? null,
                 'company_id'      => $token_company_id ?? null,
             ]);
-            txnRespond(400, "Invalid payment_method at index $idx.");
+            txnRespond(422, "Invalid payment_method at index $idx.");
         }
 
         if ($amount <= 0) {
             logApiError($conn, [
                 'error_level'   => 'error',
-                'http_status'   => 400,
+                'http_status'   => 422,
                 'endpoint'      => '/transaction/index.php',
                 'method'        => 'POST',
                 'error_message' => "Invalid payment amount at index $idx.",
                 'user_identifier' => $username ?? null,
                 'company_id'      => $token_company_id ?? null,
             ]);
-            txnRespond(400, "Invalid payment amount at index $idx.");
+            txnRespond(422, "Invalid payment amount at index $idx.");
         }
 
         // Optional EDC receipt number ("No. Referensi"). Only kept for edc_flazz; ignored on other methods.
         $reference_no = null;
-        // reference_no: the EDC approval code, or (optional, recommended) the QRIS reference / RRN the customer's receipt shows (A2-028).
-        if (in_array($method, ['edc_flazz', 'qris'], true) && isset($p['reference_no']) && is_scalar($p['reference_no']) && trim((string)$p['reference_no']) !== '') {
+        // reference_no: the EDC approval code only. QRIS gets no reference by design: field sales are entered in a batch after the round, so no RRN is available at entry time (A2-028).
+        if ($method === 'edc_flazz' && isset($p['reference_no']) && is_scalar($p['reference_no']) && trim((string)$p['reference_no']) !== '') {
             $reference_no = trim((string)$p['reference_no']);
             if (mb_strlen($reference_no) > 50) {
-                txnRespond(400, "reference_no at index $idx must be at most 50 characters.");
+                txnRespond(422, "reference_no at index $idx must be at most 50 characters.");
             }
         }
 
@@ -639,7 +640,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     if ($total_paid !== (int)$total_amount && $occurred_at === null) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/transaction/index.php',
             'method'        => 'POST',
             'error_message' => "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
@@ -647,7 +648,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             'company_id'      => $token_company_id ?? null,
         ]);
         // With apply_promo, tell the POS what the server expects so it can refresh its numbers.
-        txnRespond(400, "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
+        txnRespond(422, "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
             ($apply_promo || $voucher_applied) ? ['gross_amount' => $gross_amount, 'discount_amount' => $discount_amount, 'total_amount' => $total_amount, 'promo' => $promo_applied, 'voucher' => $voucher_applied] : []);
     }
 

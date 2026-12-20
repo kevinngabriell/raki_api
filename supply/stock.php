@@ -86,15 +86,15 @@ try {
 
         case 'POST':
             $input = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
             $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
             $items = $input['items'] ?? null;
-            if (!is_array($items) || !$items) jsonResponse(400, 'items (array) is required');
+            if (!is_array($items) || !$items) jsonResponse(422, 'items (array) is required');
 
             $clean = [];
             foreach ($items as $i => $it) {
                 $id = trim((string)($it['ingredient_id'] ?? ''));
-                if ($id === '' || !isset($it['qty']) || !is_numeric($it['qty']) || $it['qty'] < 0) jsonResponse(400, "items[$i]: ingredient_id dan qty (>= 0) wajib diisi");
+                if ($id === '' || !isset($it['qty']) || !is_numeric($it['qty']) || $it['qty'] < 0) jsonResponse(422, "items[$i]: ingredient_id dan qty (>= 0) wajib diisi");
                 if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient WHERE ingredient_id = ?", $id) === 0) jsonResponse(404, "items[$i]: bahan tidak ditemukan");
                 $clean[$id] = (float)$it['qty'];
             }

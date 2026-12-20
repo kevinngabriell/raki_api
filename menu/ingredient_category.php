@@ -10,14 +10,14 @@ function createIngredientCategory($conn, $schema, $input, $username) {
     if (!isset($input['category_name'])) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient_category.php',
             'method'        => 'POST',
             'error_message' => 'Missing required fields (category_name)',
             'user_identifier' => $username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Missing required fields (category_name)');
+        jsonResponse(422, 'Missing required fields (category_name)');
     }
 
     $category_name = $input['category_name'];
@@ -43,14 +43,14 @@ function createIngredientCategory($conn, $schema, $input, $username) {
         $stmt->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient_category.php',
             'method'        => 'POST',
             'error_message' => 'Ingredients category already exists in database',
             'user_identifier' => $username ?? null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, 'Ingredients category already exists in database');
+        jsonResponse(422, 'Ingredients category already exists in database');
     }
     $stmt->close();
 
@@ -170,7 +170,7 @@ function updateIngredientCategory($conn, $schema, $input, $username) {
     $category_name = trim((string)($input['category_name'] ?? ''));
 
     if ($category_id === '' || $category_name === '') {
-        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 400, 'Missing required fields (category_id and category_name)');
+        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 422, 'Missing required fields (category_id and category_name)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient_category WHERE category_id = ?", $category_id) === 0) {
@@ -186,7 +186,7 @@ function updateIngredientCategory($conn, $schema, $input, $username) {
     $taken = $stmt->get_result()->num_rows > 0;
     $stmt->close();
     if ($taken) {
-        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 400, 'Ingredients category already exists in database');
+        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 422, 'Ingredients category already exists in database');
     }
 
     $stmt = $conn->prepare("UPDATE {$schema}.ingredient_category SET category_name = ? WHERE category_id = ?");
@@ -205,7 +205,7 @@ function updateIngredientCategory($conn, $schema, $input, $username) {
 
 function deleteIngredientCategory($conn, $schema, $category_id, $username) {
     if ($category_id === null || $category_id === '') {
-        apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 400, 'Missing required fields (category_id)');
+        apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 422, 'Missing required fields (category_id)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient_category WHERE category_id = ?", $category_id) === 0) {

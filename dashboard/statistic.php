@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -43,14 +44,34 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
 
     $trxOp = $isExclude ? '<>' : '=';
 
-    $whereTrxFrag        = "WHERE T.company_id {$trxOp} ? AND T.transaction_date BETWEEN ? AND ?";
-    $whereTrxNoAliasFrag = "WHERE company_id {$trxOp} ? AND transaction_date BETWEEN ? AND ?";
+    $whereTrxFrag        = "WHERE T.company_id {$trxOp} ? AND T.transaction_date BETWEEN ? AND ? AND T.status = 'completed'";
+    $whereTrxNoAliasFrag = "WHERE company_id {$trxOp} ? AND transaction_date BETWEEN ? AND ? AND status = 'completed'";
     // Rejected and cancelled orders were never bought: they do not count as purchases (A3-011).
     $whereSoFrag         = "WHERE SO.from_company_id {$trxOp} ? AND SO.requested_at BETWEEN ? AND ? AND SO.status NOT IN ('rejected', 'cancelled')";
 
+    // Refunds made in the period, on the day they were made (A2-029). Sales figures below are reduced by them: by method for the
+    // payment mix, by the sale's creator / seller for the rankings, by refund date for the daily series.
+    $refundRows = [];
+    $stmtRefund = $conn->prepare("SELECT r.refund_date, r.method, t.created_by AS creator, COALESCE(t.created_for, t.created_by) AS seller, SUM(r.amount) AS amt
+        FROM {$schema}.transaction_refund r JOIN {$schema}.`transaction` t ON t.transaction_id = r.transaction_id
+        WHERE r.company_id {$trxOp} ? AND r.refund_date BETWEEN ? AND ?
+        GROUP BY r.refund_date, r.method, t.created_by, COALESCE(t.created_for, t.created_by)");
+    $stmtRefund->bind_param('sss', $companyParam, $startDate, $endDate);
+    $stmtRefund->execute();
+    foreach ($stmtRefund->get_result() as $rr) {
+        $refundRows[] = ['date' => substr((string)$rr['refund_date'], 0, 10), 'method' => $rr['method'], 'creator' => $rr['creator'], 'seller' => $rr['seller'], 'amt' => (float)$rr['amt']];
+    }
+    $stmtRefund->close();
+    $refundTotal = array_sum(array_column($refundRows, 'amt'));
+    $refundBy = function (string $key) use ($refundRows): array {
+        $out = [];
+        foreach ($refundRows as $rr) { $out[$rr[$key]] = ($out[$rr[$key]] ?? 0) + $rr['amt']; }
+        return $out;
+    };
+
     // 1) Payment method breakdown (amount + percentage)
     // Sums transaction_payment.amount, so a split payment (cash + QRIS) is not counted twice.
-    $sqlPayment = "SELECT TP.payment_method, COALESCE(SUM(TP.amount), 0) AS total_trx, ROUND(100 * COALESCE(SUM(TP.amount), 0) / NULLIF((SELECT COALESCE(SUM(TP2.amount), 0) FROM {$schema}.`transaction` T2 JOIN {$schema}.transaction_payment TP2 ON TP2.transaction_id = T2.transaction_id WHERE T2.company_id {$trxOp} ? AND T2.transaction_date BETWEEN ? AND ?), 0), 2) AS percentage FROM {$schema}.`transaction` T JOIN {$schema}.transaction_payment TP ON T.transaction_id = TP.transaction_id {$whereTrxFrag} GROUP BY TP.payment_method";
+    $sqlPayment = "SELECT TP.payment_method, COALESCE(SUM(TP.amount), 0) AS total_trx, ROUND(100 * COALESCE(SUM(TP.amount), 0) / NULLIF((SELECT COALESCE(SUM(TP2.amount), 0) FROM {$schema}.`transaction` T2 JOIN {$schema}.transaction_payment TP2 ON TP2.transaction_id = T2.transaction_id WHERE T2.company_id {$trxOp} ? AND T2.transaction_date BETWEEN ? AND ? AND T2.status = 'completed'), 0), 2) AS percentage FROM {$schema}.`transaction` T JOIN {$schema}.transaction_payment TP ON T.transaction_id = TP.transaction_id {$whereTrxFrag} GROUP BY TP.payment_method";
     $stmtPayment = $conn->prepare($sqlPayment);
     if (!$stmtPayment) {
         logApiError($conn, [
@@ -77,9 +98,15 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         ];
     }
     $stmtPayment->close();
+    $refByMethod = $refundBy('method');
+    foreach ($paymentStats as &$ps) { $ps['total_trx'] = max(0, $ps['total_trx'] - ($refByMethod[$ps['payment_method']] ?? 0)); }
+    unset($ps);
+    $payTotal = array_sum(array_column($paymentStats, 'total_trx'));
+    foreach ($paymentStats as &$ps) { $ps['percentage'] = $payTotal > 0 ? round(100 * $ps['total_trx'] / $payTotal, 2) : 0.0; }
+    unset($ps);
 
     // 2) Revenue per menu (best seller by revenue)
-    $sqlMenuRevenue = "SELECT M.menu_name, COALESCE(SUM(TD.subtotal), 0) AS total_trx, COALESCE(SUM(TD.quantity), 0) AS total_qty FROM {$schema}.`transaction` T LEFT JOIN {$schema}.transaction_detail TD ON T.transaction_id = TD.transaction_id AND TD.package_id IS NULL LEFT JOIN {$schema}.menu M ON TD.menu_id = M.menu_id {$whereTrxFrag} GROUP BY M.menu_id, M.menu_name ORDER BY total_trx DESC";
+    $sqlMenuRevenue = "SELECT M.menu_name, COALESCE(SUM(" . trxNetSubtotal('TD') . "), 0) AS total_trx, COALESCE(SUM(" . trxNetQty('TD') . "), 0) AS total_qty FROM {$schema}.`transaction` T LEFT JOIN {$schema}.transaction_detail TD ON T.transaction_id = TD.transaction_id AND TD.package_id IS NULL LEFT JOIN {$schema}.menu M ON TD.menu_id = M.menu_id {$whereTrxFrag} GROUP BY M.menu_id, M.menu_name ORDER BY total_trx DESC";
     $stmtMenu = $conn->prepare($sqlMenuRevenue);
     if (!$stmtMenu) {
         logApiError($conn, [
@@ -134,6 +161,9 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         ];
     }
     $stmtCreated->close();
+    $refByCreator = $refundBy('creator');
+    foreach ($creatorStats as &$cr) { $cr['total_trx'] -= $refByCreator[$cr['created_by']] ?? 0; }
+    unset($cr);
 
     // 4) Total supply order amount per ingredient + company (from_company)
     $sqlIngredientPurchase = "SELECT COALESCE(SUM(SOD.subtotal), 0) AS total_trx, I.ingredient_name, AC.company_name FROM {$schema}.supply_order SO LEFT JOIN {$schema}.supply_order_detail SOD ON SO.supply_order_id = SOD.supply_order_id LEFT JOIN {$schema}.ingredient I ON SOD.ingredient_id = I.ingredient_id LEFT JOIN {$coreSchema}.app_company AC ON SO.from_company_id = AC.company_id {$whereSoFrag} AND SO.to_company_id <> ? GROUP BY I.ingredient_name, AC.company_name ORDER BY total_trx DESC";
@@ -191,6 +221,15 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         ];
     }
     $stmtRevDate->close();
+    $refByDate = $refundBy('date');
+    if ($refByDate) {
+        $byDate = [];
+        foreach ($revenueByDate as $rd) { $byDate[substr((string)$rd['trx_date'], 0, 10)] = $rd['total_trx']; }
+        foreach ($refByDate as $d => $amt) { $byDate[$d] = ($byDate[$d] ?? 0) - $amt; }
+        ksort($byDate);
+        $revenueByDate = [];
+        foreach ($byDate as $d => $v) { $revenueByDate[] = ['trx_date' => $d, 'total_trx' => $v]; }
+    }
 
     // 6) Summary: avg_order_value, total_trx, total_revenue
     $sqlSummary = "SELECT COALESCE(AVG(T.total_amount), 0) AS avg_order_value, COUNT(*) AS total_trx, COALESCE(SUM(T.total_amount), 0) AS total_revenue FROM {$schema}.`transaction` T {$whereTrxFrag}";
@@ -218,9 +257,13 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         'total_revenue'   => (float) ($sumRow['total_revenue'] ?? 0),
     ];
     $stmtSummary->close();
+    if ($refundTotal > 0) {
+        $summary['total_revenue'] -= $refundTotal;
+        $summary['avg_order_value'] = $summary['total_trx'] > 0 ? $summary['total_revenue'] / $summary['total_trx'] : 0.0;
+    }
 
     // Item terjual = cups: add-ons are left out, a package counts each menu inside it.
-    $stmtItems = $conn->prepare("SELECT COALESCE(SUM(TD.quantity), 0) FROM {$schema}.`transaction` T JOIN {$schema}.transaction_detail TD ON TD.transaction_id = T.transaction_id
+    $stmtItems = $conn->prepare("SELECT COALESCE(SUM(" . trxNetQty('TD') . "), 0) FROM {$schema}.`transaction` T JOIN {$schema}.transaction_detail TD ON TD.transaction_id = T.transaction_id
         LEFT JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu CM ON CM.category_id = M.category_id
         {$whereTrxFrag} AND COALESCE(CM.category_name, '') NOT REGEXP '^(topping|add-?on)$'");
     $stmtItems->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -258,7 +301,7 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
 
     // 8) Cashier performance: trx_count + total_trx per created_by
     // Per seller: a bundle counts for the abang it was recorded for. Items = cups (add-ons left out).
-    $sqlCashierPerformance = "SELECT COALESCE(T.created_for, T.created_by) AS created_by, COUNT(*) AS trx_count, COALESCE(SUM(T.total_amount), 0) AS total_trx, COUNT(DISTINCT T.transaction_date) AS days_worked, COALESCE(SUM((SELECT SUM(TD.quantity) FROM {$schema}.transaction_detail TD LEFT JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu CM ON CM.category_id = M.category_id WHERE TD.transaction_id = T.transaction_id AND COALESCE(CM.category_name, '') NOT REGEXP '^(topping|add-?on)$')), 0) AS items FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY COALESCE(T.created_for, T.created_by) ORDER BY trx_count DESC";
+    $sqlCashierPerformance = "SELECT COALESCE(T.created_for, T.created_by) AS created_by, COUNT(*) AS trx_count, COALESCE(SUM(T.total_amount), 0) AS total_trx, COUNT(DISTINCT T.transaction_date) AS days_worked, COALESCE(SUM((SELECT SUM(" . trxNetQty('TD') . ") FROM {$schema}.transaction_detail TD LEFT JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu CM ON CM.category_id = M.category_id WHERE TD.transaction_id = T.transaction_id AND COALESCE(CM.category_name, '') NOT REGEXP '^(topping|add-?on)$')), 0) AS items FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY COALESCE(T.created_for, T.created_by) ORDER BY trx_count DESC";
     $stmtCashier = $conn->prepare($sqlCashierPerformance);
     if (!$stmtCashier) {
         logApiError($conn, [
@@ -287,6 +330,9 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         ];
     }
     $stmtCashier->close();
+    $refBySeller = $refundBy('seller');
+    foreach ($cashierStats as &$cs0) { $cs0['total_trx'] -= $refBySeller[$cs0['created_by']] ?? 0; }
+    unset($cs0);
 
     // Display names of the sellers.
     if ($cashierStats) {
@@ -308,7 +354,7 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
 
     // Per seller per day (the Peringkat week strip): trx, omzet and cups.
     $stmtDay = $conn->prepare("SELECT COALESCE(T.created_for, T.created_by) AS created_by, T.transaction_date AS d, COUNT(*) AS trx_count, COALESCE(SUM(T.total_amount), 0) AS total_trx,
-            COALESCE(SUM((SELECT SUM(TD.quantity) FROM {$schema}.transaction_detail TD LEFT JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu CM ON CM.category_id = M.category_id
+            COALESCE(SUM((SELECT SUM(" . trxNetQty('TD') . ") FROM {$schema}.transaction_detail TD LEFT JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu CM ON CM.category_id = M.category_id
                 WHERE TD.transaction_id = T.transaction_id AND COALESCE(CM.category_name, '') NOT REGEXP '^(topping|add-?on)$')), 0) AS items
         FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY COALESCE(T.created_for, T.created_by), T.transaction_date ORDER BY T.transaction_date, created_by");
     $stmtDay->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -318,10 +364,16 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
         $cashierByDate[] = ['date' => $row['d'], 'created_by' => $row['created_by'], 'trx_count' => (int)$row['trx_count'], 'total_trx' => (float)$row['total_trx'], 'items' => (int)$row['items']];
     }
     $stmtDay->close();
+    foreach ($refundRows as $rr) {
+        foreach ($cashierByDate as &$cd) {
+            if ($cd['date'] === $rr['date'] && $cd['created_by'] === $rr['seller']) { $cd['total_trx'] -= $rr['amt']; break; }
+        }
+        unset($cd);
+    }
 
     // Paket terlaris: a package counts as the package (its menus are left out of menu_revenue).
     $stmtPkg = $conn->prepare("SELECT P.package_name, SUM(X.q) AS total_qty, COUNT(DISTINCT X.transaction_id) AS total_trx, SUM(X.amount) AS total_amount FROM (
-            SELECT TD.transaction_id, TD.package_id, TD.line_no, MAX(TD.quantity) AS q, SUM(TD.subtotal) AS amount
+            SELECT TD.transaction_id, TD.package_id, TD.line_no, MAX(" . trxNetQty('TD') . ") AS q, SUM(" . trxNetSubtotal('TD') . ") AS amount
             FROM {$schema}.`transaction` T JOIN {$schema}.transaction_detail TD ON TD.transaction_id = T.transaction_id AND TD.package_id IS NOT NULL
             {$whereTrxFrag} GROUP BY TD.transaction_id, TD.package_id, TD.line_no) X
         JOIN {$schema}.package P ON P.package_id = X.package_id GROUP BY P.package_id, P.package_name ORDER BY total_qty DESC");

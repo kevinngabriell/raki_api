@@ -1,18 +1,18 @@
 # RAKI API Documentation
 
-**Version:** 1.2.0  
+**Version:** 1.3.0  
 **Base URL:** `https://your-domain.com`  
 **Timezone:** All timestamps are in `Asia/Jakarta` (WIB, UTC+7)
 
 > **Format respons yang berlaku (A1-019).** Semua endpoint membalas satu envelope:
 >
 > ```json
-> { "success": true,  "message": "…", "data": …, "meta": { "pagination": { … } } | null, "error": null }
+> { "success": true,  "message": "…", "data": …, "meta": { "pagination": { … } } | null   // list endpoints; data.pagination is still sent too (deprecated), "error": null }
 > { "success": false, "message": "…", "data": null, "meta": null,
 >   "error": { "code": "ERR_…", "message": "…", "http_status": 4xx, "details": { … }, "request_id": "…" } }
 > ```
 >
-> Contoh `status_code` / `status_message` di bagian bawah dokumen ini adalah **format lama** dan hanya berlaku untuk endpoint cron CLI.
+> Seluruh contoh respons di dokumen ini memakai envelope tersebut, termasuk skrip cron `notification/*` (mode HTTP; mode CLI hanya mencetak log teks). Daftar kode di `core/ErrorCode.php`.
 > Daftar kode error ada di `core/ErrorCode.php`; `request_id` sama dengan header `X-Request-ID` dan baris `movira_core.log_request`.
 > Token login/refresh (`aud: raki-access`) berlaku 8 jam; respons berisi `Cache-Control: no-store`. `wa_status` hanya berisi `"sent"`
 > (hasil mentah gateway tidak pernah dikirim ke klien). Untuk rincian per endpoint, rujuk koleksi Postman di folder ini.
@@ -34,12 +34,11 @@
 11. [Member](#member)
 12. [Bonus Schema](#bonus-schema)
 13. [Driver (Abang)](#driver-abang)
-14. [Digital Products](#digital-products)
-15. [Supply](#supply)
-16. [Settings](#settings)
-17. [Notification](#notification)
-18. [Public Endpoints](#public-endpoints)
-19. [Error Responses](#error-responses)
+14. [Supply](#supply)
+15. [Settings](#settings)
+16. [Notification](#notification)
+17. [Public Endpoints](#public-endpoints)
+18. [Error Responses](#error-responses)
 
 ---
 
@@ -93,23 +92,27 @@ Authenticate a user with username and password.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Login Success",
-  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
-  "expires_in": 1750815600,
+  "success": true,
+  "message": "Login successful",
   "data": {
-    "iat": 1750786800,
-    "exp": 1750815600,
-    "username": "driver001",
-    "company_id": "company6abc123",
-    "role": "driver"
-  }
+    "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+    "expires_in": 1750815600,
+    "user": {
+      "iat": 1750786800,
+      "exp": 1750815600,
+      "username": "driver001",
+      "company_id": "company6abc123",
+      "role": "driver"
+    }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
 **Response 403** (correct password, account not approved; `PUT /account/otp.php` returns the same):
 
-| account_status | status_message |
+| account_status | message |
 |----------------|----------------|
 | `pending` | `Akun kamu masih menunggu persetujuan admin.` |
 | `rejected` | `Pendaftaran akun kamu ditolak. Hubungi admin RAKI.` |
@@ -151,10 +154,10 @@ Self-registration. The account is created **pending**, with no role and no compa
 
 **Responses:**
 
-| HTTP | status_message |
+| HTTP | message |
 |------|----------------|
 | 201 | `Pendaftaran berhasil, menunggu persetujuan admin` · `data: { "username": "adi.raki", "account_status": "pending" }` |
-| 400 | Validation message in Indonesian, safe to show as-is (e.g. `Password minimal 8 karakter.`) |
+| 422 | Validation message in Indonesian, safe to show as-is (e.g. `Password minimal 8 karakter.`) |
 | 409 | `Username sudah dipakai` or `Nomor HP sudah terdaftar` |
 
 ---
@@ -169,14 +172,16 @@ Owner review of self-registered accounts.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Success",
+  "success": true,
+  "message": "Success",
   "data": {
     "users": [
       { "user_id": "user6abc", "username": "adi.raki", "full_name": "Adi Pratama", "phone_number": "6281234567890", "email": "adi@email.com", "created_at": "2026-09-24 09:12:00" }
     ],
     "pagination": { "total": 1, "page": 1, "limit": 20, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 1, "page": 1, "limit": 20, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -219,13 +224,15 @@ Send a one-time password to a phone number via WhatsApp.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "OTP sent",
+  "success": true,
+  "message": "OTP sent",
   "data": {
     "phone_number": "628123456789",
     "expire_at": "2026-06-24 12:30:00",
     "wa_status": "sent"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -255,15 +262,19 @@ Verify an OTP code and receive a JWT token.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "OTP verified",
-  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
-  "expires_in": 1753378800,
+  "success": true,
+  "message": "Login successful",
   "data": {
-    "username": "628123456789",
-    "company_id": "company6abc123",
-    "role": "driver"
-  }
+    "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
+    "expires_in": 1753378800,
+    "user": {
+      "username": "628123456789",
+      "company_id": "company6abc123",
+      "role": "driver"
+    }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -290,20 +301,22 @@ Send a one-time password via WhatsApp to the number on file for an account, to s
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `username` | string | One of | Username of the account to reset |
-| `phone_number` | string | One of | WhatsApp number (`62…`, `08…` or `+62…`). A malformed number is a 400; it says nothing about any account |
+| `phone_number` | string | One of | WhatsApp number (`62…`, `08…` or `+62…`). A malformed number is a 422; it says nothing about any account |
 
 **Response 200 (always the same shape, B1):**
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Jika akun terdaftar, kode OTP dikirim ke WhatsApp-nya",
+  "success": true,
+  "message": "Jika akun terdaftar, kode OTP dikirim ke WhatsApp-nya",
   "data": {
     "username": "driver001",
     "masked_phone": null,
     "otp_expires_in": 300,
     "resend_in": 180
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -336,19 +349,21 @@ Verify the OTP sent for a password reset and receive a short-lived reset token.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "OTP verified",
+  "success": true,
+  "message": "OTP verified",
   "data": {
     "reset_token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...",
     "expires_in": 1753378800,
     "username": "driver001"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
 `username` is revealed only here, to someone who just proved they hold the account's WhatsApp. `reset_token` is a short-lived JWT (10 minutes) that must be passed to `PATCH /account/forgot_password.php` to actually set the new password. The OTP itself is single-use and is marked consumed as soon as it's verified.
 
-**Failures:** a wrong, expired, unknown-account or unusable code is always `400 Invalid OTP` (no `attempts_left`, no `410`). The 3rd wrong guess burns the code: `429 too_many_attempts`. A guess against an account that does not exist behaves the same (400, then 429 on the 3rd), so guessing cannot tell the two apart.
+**Failures:** a wrong, expired, unknown-account or unusable code is always `422 Invalid OTP` (no `attempts_left`, no `410`). The 3rd wrong guess burns the code: `429 too_many_attempts`. A guess against an account that does not exist behaves the same (422, then 429 on the 3rd), so guessing cannot tell the two apart.
 
 ---
 
@@ -376,8 +391,11 @@ Set a new password using the reset token obtained from the OTP verification step
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Password has been reset, please log in with your new password"
+  "success": true,
+  "message": "Password has been reset, please log in with your new password",
+  "data": null,
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -395,8 +413,8 @@ Retrieve the authenticated user's profile.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "User profile",
+  "success": true,
+  "message": "User profile",
   "data": {
     "user_id": "usr_abc123",
     "username": "driver001",
@@ -410,7 +428,9 @@ Retrieve the authenticated user's profile.
     "email": "budi@example.com",
     "created_at": "2025-01-01 08:00:00",
     "updated_at": "2026-06-01 10:00:00"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -435,14 +455,14 @@ Change the authenticated user's own profile. Only the fields sent are touched.
 1. `PATCH { "phone_number": "0812…", "current_password": "…" }`. Other fields in the same request are saved at once; the phone is **not**. The answer carries `phone_otp_required: true`, `masked_phone` (`••••••` + last 3 digits), `otp_expires_in` (300 s) and `resend_in` (180 s), and the code goes to the new number (after the response is flushed).
 2. `PATCH { "phone_number": "0812…", "current_password": "…", "phone_otp": "123456" }` saves the number and answers `changed: ["phone_number"]`.
 
-Failures: `400` wrong, expired or already used code (the same message for all); `429` the 3rd wrong code burns it, a new code within 3 minutes, more than 5 code requests per hour per user or 10 per number per day; `409` the number belongs to another account. Codes use `otp_codes.purpose = 'change_contact'`.
+Failures: `422` wrong, expired or already used code (the same message for all); `429` the 3rd wrong code burns it, a new code within 3 minutes, more than 5 code requests per hour per user or 10 per number per day; `409` the number belongs to another account. Codes use `otp_codes.purpose = 'change_contact'`.
 
 **Response 200:**
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Profil berhasil diperbarui",
+  "success": true,
+  "message": "Profil berhasil diperbarui",
   "data": {
     "changed": ["first_name"],
     "phone_otp_required": true,
@@ -450,7 +470,9 @@ Failures: `400` wrong, expired or already used code (the same message for all); 
     "otp_expires_in": 300,
     "resend_in": 180,
     "user": { "user_id": "usr_abc123", "username": "driver001", "phone_number": "628123456789" }
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -468,8 +490,8 @@ Get the authenticated driver's current bonus progress for the week.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Driver next bonus target",
+  "success": true,
+  "message": "Driver next bonus target",
   "data": {
     "current_total_item": 50,
     "current_bonus": {
@@ -490,7 +512,9 @@ Get the authenticated driver's current bonus progress for the week.
       "start": "2026-06-22",
       "end": "2026-06-28"
     }
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -512,8 +536,8 @@ Get company information.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Company found",
+  "success": true,
+  "message": "Company found",
   "data": {
     "data": [
       {
@@ -528,7 +552,9 @@ Get company information.
       "limit": 1,
       "total_pages": 1
     }
-  }
+  },
+  "meta": { "pagination": {"total": 1, "page": 1, "limit": 1, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -558,8 +584,8 @@ Results are ordered by creation time. `image_url` / `thumb_url` are `null` when 
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Menu found",
+  "success": true,
+  "message": "Menu found",
   "data": {
     "data": [
       {
@@ -580,7 +606,9 @@ Results are ordered by creation time. `image_url` / `thumb_url` are `null` when 
       "limit": 50,
       "total_pages": 1
     }
-  }
+  },
+  "meta": { "pagination": {"total": 10, "page": 1, "limit": 50, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -607,14 +635,16 @@ Create a new menu item. Supports `multipart/form-data` for image upload.
 
 ```json
 {
-  "status_code": 201,
-  "status_message": "New menu has been created successfully",
+  "success": true,
+  "message": "New menu has been created successfully",
   "data": {
     "menu": "Kopi Susu",
     "menu_id": "menu6abc123",
     "image_url": "https://kencana.basic.box.cloudeka.id/xlabbucket-xox45z/menu/2026-10/ab12.jpg",
     "thumb_url": "https://kencana.basic.box.cloudeka.id/xlabbucket-xox45z/menu/2026-10/ab12_thumb.webp"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -643,8 +673,11 @@ Update an existing menu item. To change the photo, send `multipart/form-data` wi
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Menu updated successfully"
+  "success": true,
+  "message": "Menu updated successfully",
+  "data": null,
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -675,19 +708,21 @@ Get all menu categories or a single category.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Category found",
+  "success": true,
+  "message": "Category found",
   "data": {
     "data": [
       { "category_id": "cat001", "category_name": "Coffee" }
     ],
     "pagination": { "total": 3, "page": 1, "limit": 10, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 3, "page": 1, "limit": 10, "total_pages": 1} },
+  "error": null
 }
 ```
 
 **POST** — `{ "category_name": "Coffee" }` → 201  
-**PUT** — `{ "category_id": "cat001", "category_name": "Hot Coffee" }` → 200. Names are trimmed and must be unique (400 otherwise); sets `updated_by` / `updated_at`.  
+**PUT** — `{ "category_id": "cat001", "category_name": "Hot Coffee" }` → 200. Names are trimmed and must be unique (422 otherwise); sets `updated_by` / `updated_at`.  
 **DELETE** — `?category_id=cat001` → 200. **409** `Can't delete this category: N menu(s) still use it…` while any menu (active or not) is in the category, and 409 while a promo still targets it. Move or delete those menus first.
 
 ---
@@ -711,8 +746,8 @@ Get all menu packages or a single package.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Package found",
+  "success": true,
+  "message": "Package found",
   "data": {
     "data": [
       {
@@ -728,7 +763,9 @@ Get all menu packages or a single package.
       }
     ],
     "pagination": { "total": 2, "page": 1, "limit": 20, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 2, "page": 1, "limit": 20, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -742,7 +779,7 @@ Get all menu packages or a single package.
 }
 ```
 
-**PUT** — `{ "package_id": "pkg001", "package_name": "...", "package_price": 0, "menu_ids": [] }` → 200. `package_name` must be unique and non-empty, `package_price` ≥ 0, `menu_ids` a non-empty list of active menus (400 / 404 with the offending id). With a new `image` the old photo is removed from the bucket.  
+**PUT** — `{ "package_id": "pkg001", "package_name": "...", "package_price": 0, "menu_ids": [] }` → 200. `package_name` must be unique and non-empty, `package_price` ≥ 0, `menu_ids` a non-empty list of active menus (422 / 404 with the offending id). With a new `image` the old photo is removed from the bucket.  
 **DELETE** — `?package_id=pkg001` → 200, and its photos are removed from the bucket. **409** `Can't delete this package: it appears in N sale(s)…` once the package has been sold, because sales history needs it.
 
 `image_url` / `thumb_url` are `null` when the package has no photo (same meaning as on menus).
@@ -770,8 +807,8 @@ Get all ingredients or a single ingredient.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Ingredient found",
+  "success": true,
+  "message": "Ingredient found",
   "data": {
     "data": [
       {
@@ -783,7 +820,9 @@ Get all ingredients or a single ingredient.
       }
     ],
     "pagination": { "total": 5, "page": 1, "limit": 10, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 5, "page": 1, "limit": 10, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -811,7 +850,7 @@ Get all ingredients or a single ingredient.
 | `is_active` | bool | No | Active status |
 | `price` | int | Yes | Price per UOM |
 
-**PUT** — `{ "ingredient_id": "...", ...fields }` → 200. Any of `ingredient_name`, `ingredient_category`, `uom`, `sku`, `price`, `is_active` (0/1). The name must be unique within the ingredient's company, the category and UOM must exist, `price` ≥ 0 (all 400).  
+**PUT** — `{ "ingredient_id": "...", ...fields }` → 200. Any of `ingredient_name`, `ingredient_category`, `uom`, `sku`, `price`, `is_active` (0/1). The name must be unique within the ingredient's company, the category and UOM must exist, `price` ≥ 0 (all 422).  
 **DELETE** — `?ingredient_id=...` → 200. **409** `Can't delete this ingredient: it is used in N supply order(s)`.
 
 **Auth:** reading is open to any logged-in role; `POST`, `PUT` and `DELETE` are **Owner only** (`app_role6902bbb67a429`), other roles get 403.
@@ -823,7 +862,7 @@ Get all ingredients or a single ingredient.
 Full CRUD for ingredient categories. Reading is open to any logged-in role; `POST`, `PUT` and `DELETE` are **Owner only** (`app_role6902bbb67a429`), other roles get 403.
 
 **POST** — `{ "category_name": "Dairy" }` → 201  
-**PUT** — `{ "category_id": "...", "category_name": "..." }` → 200. Names are trimmed and must be unique (400 otherwise).  
+**PUT** — `{ "category_id": "...", "category_name": "..." }` → 200. Names are trimmed and must be unique (422 otherwise).  
 **DELETE** — `?category_id=...` → 200. **409** `Can't delete this ingredient category: N ingredient(s) still use it…` while any ingredient is in it.  
 **GET** — `?category_id=...` or `?params=...&page=1&limit=10` → 200
 
@@ -860,8 +899,8 @@ Start a new work session for a driver.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Session started",
+  "success": true,
+  "message": "Session started",
   "data": {
     "session_id": "ses_6abc123",
     "company_id": "company6abc123",
@@ -874,7 +913,9 @@ Start a new work session for a driver.
     "stock": [
       { "menu_id": "menu001", "menu_name": "Kopi Susu", "qty_start": 50, "qty_end": null }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -904,8 +945,8 @@ Close the current active session.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Session closed successfully",
+  "success": true,
+  "message": "Session closed successfully",
   "data": {
     "session_id": "ses_6abc123",
     "started_at": "2026-06-24 08:00:00",
@@ -919,7 +960,9 @@ Close the current active session.
     "total_sales": 800000,
     "cash_start": 100000,
     "cash_end": 350000
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -942,8 +985,8 @@ Get the active session for a specific driver.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Active session found",
+  "success": true,
+  "message": "Active session found",
   "data": {
     "session_id": "ses_6abc123",
     "company_id": "company6abc123",
@@ -970,7 +1013,9 @@ Get the active session for a specific driver.
         "qty_left": 25
       }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -980,9 +1025,11 @@ Get the active session for a specific driver.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "No active session",
-  "data": null
+  "success": true,
+  "message": "No active session",
+  "data": null,
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -998,8 +1045,8 @@ Get all active drivers and their stock for the authenticated user's company.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Active drivers found",
+  "success": true,
+  "message": "Active drivers found",
   "data": [
     {
       "session_id": "ses_6abc123",
@@ -1028,7 +1075,9 @@ Get all active drivers and their stock for the authenticated user's company.
         { "payment_method": "cash", "total_amount": 375000 }
       ]
     }
-  ]
+  ],
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1051,8 +1100,8 @@ Get weekly performance statistics for a driver.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Driver stats found",
+  "success": true,
+  "message": "Driver stats found",
   "data": {
     "cup_sold": 85,
     "cup_target": 150,
@@ -1085,7 +1134,9 @@ Get weekly performance statistics for a driver.
       "total_qty": 55,
       "total_revenue": 825000
     }
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1153,7 +1204,7 @@ Each transaction takes the same fields as [POST /transaction/index.php](#post-tr
 - `created`: saved now. `sync_diff_amount` is set when the device total differed from the server total.
 - `stock_overrun`: `true` when this sale took a menu past its work session's stock (`work_session_stock.qty_start`), counting the session's sales up to this sale's `transaction_date`. The sale is still saved and never refused for stock. The flag is stored on the transaction (`transaction.stock_overrun`, migration `011_pos_stock_overrun.sql`) for reconciliation. Menus with no session stock row are not checked. `summary.stock_overrun` counts the created sales with the flag.
 - `duplicate`: this `client_transaction_id` was saved before. Nothing new was recorded. `stock_overrun` is the saved value.
-- `rejected`: a validation error (400 rules), with `reason`. The device should keep the sale for review.
+- `rejected`: a validation error (422 rules), with `reason`. The device should keep the sale for review.
 - `error`: the server failed on this sale. Safe to retry with the same `client_transaction_id`.
 
 Queue numbers for Outlet sales are issued here, in the order the sales are synced.
@@ -1176,8 +1227,8 @@ Retrieve the static QRIS code for a company.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Static QRIS found",
+  "success": true,
+  "message": "Static QRIS found",
   "data": [
     {
       "payment_id": "pay6abc",
@@ -1185,7 +1236,9 @@ Retrieve the static QRIS code for a company.
       "qris_string": "00020101...",
       "qris_image_url": "https://your-domain.com/qris/company6abc123.png"
     }
-  ]
+  ],
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1224,17 +1277,17 @@ Create a sale transaction. Supports single menus or packages. The sum of all `pa
 | `transaction_date` | datetime | No | Defaults to current Jakarta datetime. Only the date part is stored |
 | `apply_promo` | bool | No | Opt in to the server-side [promo](#promo) discount. See below |
 | `client_transaction_id` | string (UUID) | No | Offline queue only. The device's id for this sale. A repeat with a saved id returns that sale with **200** and `"duplicate": true` instead of recording it again. Stored per company (unique) |
-| `occurred_at` | string (ISO 8601) | No | Offline queue only. When the sale happened on the device. Becomes `transaction_date` (the day) and `created_at` (the time of day). The moment it reached the server is `synced_at`. Rejected with 400 if more than 5 min in the future or older than 24 h (`OFFLINE_SYNC_MAX_AGE_HOURS`, to be confirmed). Sets `synced_at` |
+| `occurred_at` | string (ISO 8601) | No | Offline queue only. When the sale happened on the device. Becomes `transaction_date` (the day) and `created_at` (the time of day). The moment it reached the server is `synced_at`. Rejected with 422 if more than 5 min in the future or older than 24 h (`OFFLINE_SYNC_MAX_AGE_HOURS`, to be confirmed). Sets `synced_at` |
 | `latitude`, `longitude` | number | No | Driver GPS, sent together or not at all. Stored on the sale. The native app sends it; the web does not |
 
-**Offline sync (`occurred_at`):** the server recomputes the total from its own prices and always applies promo/voucher rules (`apply_promo` is ignored for these requests). If the payments add up to what the device computed but not to the server total, the sale is still saved and `sync_diff_amount` holds `paid − server total`. Without `occurred_at`, a mismatch is still a 400.
+**Offline sync (`occurred_at`):** the server recomputes the total from its own prices and always applies promo/voucher rules (`apply_promo` is ignored for these requests). If the payments add up to what the device computed but not to the server total, the sale is still saved and `sync_diff_amount` holds `paid − server total`. Without `occurred_at`, a mismatch is still a 422.
 
 **Response 201:**
 
 ```json
 {
-  "status_code": 201,
-  "status_message": "Transaction created",
+  "success": true,
+  "message": "Transaction created",
   "data": {
     "transaction_id": "trx6abc123",
     "company_id": "company6abc123",
@@ -1245,7 +1298,9 @@ Create a sale transaction. Supports single menus or packages. The sum of all `pa
       { "detail_id": "trd001", "menu_id": "menu001", "quantity": 2, "subtotal": 30000 },
       { "detail_id": "trd002", "menu_id": "menu003", "quantity": 1, "subtotal": 25000 }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1255,7 +1310,7 @@ Create a sale transaction. Supports single menus or packages. The sum of all `pa
 
 Without `apply_promo` the endpoint behaves exactly as described above. With `"apply_promo": true` the server re-evaluates the company's active promos (the same evaluation as [`POST /promo/check.php`](#post-promocheckphp)) and never trusts a client-side discount:
 
-- `payments[].amount` must add up to the **discounted** total, not the gross one. If they don't, the response is `400` and `data` carries `gross_amount`, `discount_amount`, `total_amount` and `promo` so the POS can refresh.
+- `payments[].amount` must add up to the **discounted** total, not the gross one. If they don't, the response is `422` and `data` carries `gross_amount`, `discount_amount`, `total_amount` and `promo` so the POS can refresh.
 - A discounted sale is stored **net**: `transaction.total_amount` and each `transaction_detail.subtotal` are after discount (so dashboards and cash reconciliation stay consistent). The total discount is in `transaction.discount_amount`, each line's share in `transaction_detail.discount_amount` (gross line value = `subtotal + discount_amount`), and `transaction_promo` records which promo applied.
 - If no promo applies, the sale is saved at full price, and the response still includes `promo: null`.
 - `apply_promo` requires `promo/promo_migration.sql` to have been applied; requests without it never touch the new objects.
@@ -1300,8 +1355,8 @@ List results are always sorted by `transaction_date DESC, created_at DESC` (newe
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Success",
+  "success": true,
+  "message": "Success",
   "data": {
     "transactions": [
       {
@@ -1321,7 +1376,9 @@ List results are always sorted by `transaction_date DESC, created_at DESC` (newe
       "limit": 10,
       "total_pages": 10
     }
-  }
+  },
+  "meta": { "pagination": {"total": 100, "page": 1, "limit": 10, "total_pages": 10} },
+  "error": null
 }
 ```
 
@@ -1329,8 +1386,8 @@ List results are always sorted by `transaction_date DESC, created_at DESC` (newe
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Transaction detail fetched",
+  "success": true,
+  "message": "Transaction detail fetched",
   "data": {
     "transaction": {
       "transaction_id": "trx6abc123",
@@ -1350,7 +1407,9 @@ List results are always sorted by `transaction_date DESC, created_at DESC` (newe
     "payments": [
       { "payment_method": "edc_flazz", "amount": 55000, "reference_no": "004512" }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1375,8 +1434,8 @@ The POS "Riwayat Transaksi" modal: filtered, paginated sales with their lines, p
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Success",
+  "success": true,
+  "message": "Success",
   "data": {
     "summary": { "transaction_count": 42, "items_sold": 97, "total_revenue": 1250000 },
     "transactions": [
@@ -1398,7 +1457,9 @@ The POS "Riwayat Transaksi" modal: filtered, paginated sales with their lines, p
       }
     ],
     "pagination": { "total": 42, "page": 1, "limit": 10, "total_pages": 5 }
-  }
+  },
+  "meta": { "pagination": {"total": 42, "page": 1, "limit": 10, "total_pages": 5} },
+  "error": null
 }
 ```
 
@@ -1426,10 +1487,48 @@ Delete a transaction and all its line items.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Transaction deleted successfully"
+  "success": true,
+  "message": "Transaction deleted successfully",
+  "data": null,
+  "meta": null,
+  "error": null
 }
 ```
+
+Hard delete is the Owner's emergency path. To cancel a sale normally use [`POST /transaction/void.php`](#post-transactionvoidphp), which keeps the sale on record.
+
+---
+
+### POST /transaction/void.php
+
+Cancels a sale without deleting it (A2-029). The row gets `status = "voided"`, who and why; omzet, setoran, bonus cups, session stock, voucher use and every report read `status = 'completed'` only. A voucher code used by the sale becomes usable again. Owner / Mitra only (403 otherwise).
+
+**Body:** `{ "transaction_id": "trx...", "reason": "min 3, max 255 characters" }`
+
+**Response 200:** `data: { "transaction_id": "trx...", "status": "voided" }`
+
+**Errors:** 422 reason missing or too short · 404 not found · 403 outlet not accessible · 409 with `data.reason`:
+`day_closed` (that day's setoran is finished: reopen it, or make a refund), `has_refund`, `already_voided`.
+
+An edit (`PUT /transaction/index.php`) of a voided or refunded sale is refused with 409 (`voided` / `has_refund`). Points are not touched yet (B8).
+
+---
+
+### POST /transaction/refund.php
+
+Gives money back for part or all of a sale. The sale row is unchanged; the refund is stored on **today's date**, not the sale's date, so a finished setoran never changes. Reports and setoran subtract it on its own date (cash refunds reduce the cash the cashier hands in; dashboard, WA recap and finance omzet/royalty subtract all refunds). Owner / Mitra only.
+
+**Body:** `{ "transaction_id": "trx...", "amount": 15000, "method": "cash", "reason": "min 3 characters", "items": [{ "detail_id": "trd...", "quantity": 1 }] }`
+
+Rules: the sale is `completed`; at most 7 days old (409 `refund_window_passed`); `method` is one the sale was paid with (422); total refunded never exceeds `total_amount` (422, `data.max_refund`); `items` is optional: each `detail_id` (from `pos/history.php` `lines[].detail_id`; a package line is refunded as a whole) gives `quantity` cups back, so bonus cups, session stock and cup reports stop counting them (needs migration 021). Without `items` only money is returned. Errors: 422 item not on the sale / more than what is left.
+
+**Response 201:** `data: { refund_id, transaction_id, amount, total_refunded, remaining }`
+
+### GET /transaction/refund.php?transaction_id=...
+
+`data: { refunds: [{ refund_id, refund_date, amount, method, reason, items, created_by, created_at }] }`
+
+`GET /transaction/index.php` now takes `?status=completed|voided|all` (default `completed`), returns `status` and `void_reason` on each row, and its `?trx_id=` detail adds `status`, `voided_at`, `voided_by`, `void_reason` and `refunds[]`. `pos/history.php` lists completed sales only, and each sale carries `refunded_amount`, with `lines[].detail_id` and `lines[].refunded_quantity`; `total_item` is net of item refunds.
 
 ---
 
@@ -1454,8 +1553,8 @@ Get the monthly + today dashboard overview for a company, a payment method break
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Dashboard fetched",
+  "success": true,
+  "message": "Dashboard fetched",
   "data": {
     "period": { "start": "2026-06-01", "end_exclusive": "2026-07-01" },
     "revenue_this_month": 8500000,
@@ -1471,7 +1570,9 @@ Get the monthly + today dashboard overview for a company, a payment method break
     "menu_performance": [
       { "menu_id": "menu001", "menu_name": "Kopi Susu", "total_cups": 180, "total_revenue": 2700000 }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1481,15 +1582,17 @@ Get the monthly + today dashboard overview for a company, a payment method break
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Payment method summary fetched",
+  "success": true,
+  "message": "Payment method summary fetched",
   "data": {
     "period": { "start_date": "2026-06-01", "end_date": "2026-06-24" },
     "summary": [
       { "payment_method": "cash", "total_amount": 5200000 },
       { "payment_method": "qris", "total_amount": 3300000 }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1497,8 +1600,8 @@ Get the monthly + today dashboard overview for a company, a payment method break
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "All outlets summary fetched",
+  "success": true,
+  "message": "All outlets summary fetched",
   "data": [
     {
       "company_id": "company6902bb9927d0a",
@@ -1516,7 +1619,9 @@ Get the monthly + today dashboard overview for a company, a payment method break
       "driver_count": 12,
       "active_drivers_today": 2
     }
-  ]
+  ],
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1541,8 +1646,8 @@ Money taken per payment method for one day, for finance to check against what th
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Live payments fetched",
+  "success": true,
+  "message": "Live payments fetched",
   "data": {
     "date": "2026-10-23",
     "total_amount": 1250000,
@@ -1552,7 +1657,9 @@ Money taken per payment method for one day, for finance to check against what th
       { "payment_method": "qris", "total_amount": 400000, "trx_count": 14 },
       { "payment_method": "edc_flazz", "total_amount": 150000, "trx_count": 5 }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1576,8 +1683,8 @@ Get advanced analytics for a date range.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Statistic fetched",
+  "success": true,
+  "message": "Statistic fetched",
   "data": {
     "filter": {
       "company_id": "company6abc123",
@@ -1615,7 +1722,9 @@ Get advanced analytics for a date range.
     "purchase_by_date": [
       { "order_date": "2026-06-20", "total_purchase": 800000 }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1641,8 +1750,8 @@ Get the reward catalog. **No authentication required.**
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Reward catalog",
+  "success": true,
+  "message": "Reward catalog",
   "data": {
     "data": [
       {
@@ -1658,7 +1767,9 @@ Get the reward catalog. **No authentication required.**
       }
     ],
     "pagination": { "current_page": 1, "limit": 10, "total_data": 5, "total_page": 1 }
-  }
+  },
+  "meta": { "pagination": {"current_page": 1, "limit": 10, "total_data": 5, "total_page": 1} },
+  "error": null
 }
 ```
 
@@ -1711,8 +1822,8 @@ Get the authenticated member's redemption history.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Redemption history",
+  "success": true,
+  "message": "Redemption history",
   "data": [
     {
       "redemption_id": "rdm6abc",
@@ -1728,7 +1839,9 @@ Get the authenticated member's redemption history.
       "notes": "Coupon valid today",
       "created_at": "2026-06-24 10:30:00"
     }
-  ]
+  ],
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1753,8 +1866,8 @@ Redeem a reward using member points.
 
 ```json
 {
-  "status_code": 201,
-  "status_message": "Redemption created successfully",
+  "success": true,
+  "message": "Redemption created successfully",
   "data": {
     "redemption_id": "rdm6abc",
     "redemption_code": "ABC12345",
@@ -1762,7 +1875,9 @@ Redeem a reward using member points.
     "points_used": 500,
     "new_balance": 1500,
     "status": "pending"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1804,8 +1919,8 @@ Get the authenticated user's point balance and recent ledger.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "User points",
+  "success": true,
+  "message": "User points",
   "data": {
     "user_id": "usr_abc123",
     "company_id": "company6abc123",
@@ -1822,7 +1937,9 @@ Get the authenticated user's point balance and recent ledger.
         "created_at": "2026-06-20 09:00:00"
       }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1856,14 +1973,16 @@ Manually add or deduct points for a user.
 
 ```json
 {
-  "status_code": 201,
-  "status_message": "Points added successfully",
+  "success": true,
+  "message": "Points added successfully",
   "data": {
     "ledger_id": "ledger6abc",
     "user_id": "usr_abc123",
     "points_added": 500,
     "new_balance": 2500
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -1889,8 +2008,8 @@ Get all vouchers or a single voucher. **No authentication required.**
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Voucher list retrieved successfully",
+  "success": true,
+  "message": "Voucher list retrieved successfully",
   "data": {
     "data": [
       {
@@ -1912,7 +2031,9 @@ Get all vouchers or a single voucher. **No authentication required.**
       }
     ],
     "pagination": { "current_page": 1, "limit": 10, "total_data": 3, "total_page": 1 }
-  }
+  },
+  "meta": { "pagination": {"current_page": 1, "limit": 10, "total_data": 3, "total_page": 1} },
+  "error": null
 }
 ```
 
@@ -1958,9 +2079,11 @@ Get all vouchers or a single voucher. **No authentication required.**
 
 ```json
 {
-  "status_code": 201,
-  "status_message": "Voucher created successfully",
-  "data": { "voucher_id": "voucher6abc" }
+  "success": true,
+  "message": "Voucher created successfully",
+  "data": { "voucher_id": "voucher6abc" },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2001,8 +2124,8 @@ List (`page`, `limit` ≤ 100, `is_active`, `search`) or fetch one (`?promo_id=`
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Promo detail retrieved successfully",
+  "success": true,
+  "message": "Promo detail retrieved successfully",
   "data": {
     "promo_id": "promo6abc",
     "company_id": "company6abc123",
@@ -2024,7 +2147,9 @@ List (`page`, `limit` ≤ 100, `is_active`, `search`) or fetch one (`?promo_id=`
     "created_at": "2026-09-21 09:00:00",
     "updated_by": null,
     "updated_at": null
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2092,8 +2217,8 @@ Stateless, read-only preview for the POS. Call it whenever the cart changes: the
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Promo check",
+  "success": true,
+  "message": "Promo check",
   "data": {
     "eligible": true,
     "sale_date": "2026-09-21",
@@ -2116,7 +2241,9 @@ Stateless, read-only preview for the POS. Call it whenever the cart changes: the
     "evaluations": [
       { "promo_id": "promo6abc", "promo_name": "Monday Bestie Day", "applicable": true, "reason": null, "message": null, "eligible_quantity": 2, "applications": 1, "cap_reached": false, "discount_amount": 3000, "next_reward": { "items_needed": 2, "discount_amount": 3000 } }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2132,7 +2259,7 @@ Stateless, read-only preview for the POS. Call it whenever the cart changes: the
 | `below_min_subtotal` | Eligible items are worth less than `min_eligible_subtotal` |
 | `nothing_to_discount` | The eligible items have no value to discount |
 
-Always `200` for a valid cart, whether or not a promo applies. `400` for an invalid cart (empty, missing `quantity`/`unit_price`, non-positive quantity).
+Always `200` for a valid cart, whether or not a promo applies. `422` for an invalid cart (empty, missing `quantity`/`unit_price`, non-positive quantity).
 
 ---
 
@@ -2146,8 +2273,8 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Member profile",
+  "success": true,
+  "message": "Member profile",
   "data": {
     "username": "628123456789",
     "display_name": "Budi Santoso",
@@ -2156,7 +2283,9 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
     "language": "id",
     "profile_completion_pct": 75,
     "support_wa_number": "6285121951466"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2170,8 +2299,8 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Member card",
+  "success": true,
+  "message": "Member card",
   "data": {
     "member_id": "mbr_abc123",
     "display_name": "Budi Santoso",
@@ -2179,7 +2308,9 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
     "valid_until": "2027-06-24",
     "recent_points_delta": 50,
     "redeemable_count": 3
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2201,8 +2332,8 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Points history",
+  "success": true,
+  "message": "Points history",
   "data": {
     "data": [
       {
@@ -2219,7 +2350,9 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
       "total_data": 45,
       "total_page": 3
     }
-  }
+  },
+  "meta": { "pagination": {"current_page": 1, "limit": 20, "total_data": 45, "total_page": 3} },
+  "error": null
 }
 ```
 
@@ -2237,8 +2370,8 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Schema found",
+  "success": true,
+  "message": "Schema found",
   "data": {
     "data": [
       {
@@ -2251,7 +2384,9 @@ Always `200` for a valid cart, whether or not a promo applies. `400` for an inva
       }
     ],
     "pagination": { "total": 3, "page": 1, "limit": 10, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 3, "page": 1, "limit": 10, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -2306,8 +2441,8 @@ Get the weekly bonus summary for all drivers under a company.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Driver bonus summary",
+  "success": true,
+  "message": "Driver bonus summary",
   "data": {
     "period": { "start": "2026-06-22", "end": "2026-06-28" },
     "total_drivers": 3,
@@ -2333,7 +2468,9 @@ Get the weekly bonus summary for all drivers under a company.
         }
       }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2355,8 +2492,8 @@ Get online/offline status + last-seen for every driver belonging to the requesti
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Driver status fetched",
+  "success": true,
+  "message": "Driver status fetched",
   "data": {
     "company_id": "company6abc123",
     "total_drivers": 5,
@@ -2379,143 +2516,15 @@ Get online/offline status + last-seen for every driver belonging to the requesti
         "last_seen": "2026-06-23 17:45:00"
       }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
 For an online driver, `last_seen` is when their current session started. For an offline driver, it's when their most recent session ended (or started, if it was never closed). Drivers with no session history yet have `session_id`/`last_seen` as `null`. Results are sorted online-first.
 
 For richer session detail (stock levels, payments taken so far) for currently-active drivers only, see `GET /session/active-drivers.php` in the [Session](#session) section.
-
----
-
-## Digital Products
-
-### GET /digital/get_products.php
-
-Fetch available digital products from the GrosirVoucher provider.
-
-**Auth:** Bearer Token
-
-**Query Parameters:**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `category` | string | No | Filter by product category (e.g. `pulsa`, `data`) |
-
-**Response 200:**
-
-```json
-{
-  "status_code": 200,
-  "status_message": "Products retrieved",
-  "data": [
-    {
-      "product_code": "TSEL5K",
-      "product_name": "Telkomsel 5.000",
-      "category": "pulsa",
-      "price": 5500,
-      "description": "Pulsa Telkomsel Rp 5.000"
-    }
-  ]
-}
-```
-
----
-
-### POST /digital/purchase.php
-
-Purchase a digital product (mobile top-up, data plan, etc.).
-
-**Auth:** Bearer Token
-
-**Request Body:**
-
-```json
-{
-  "product_code": "TSEL5K",
-  "msisdn": "08123456789",
-  "company_id": "company6abc123"
-}
-```
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `product_code` | string | Yes | Product code from the catalog |
-| `msisdn` | string | Yes | Destination phone number |
-| `company_id` | string | Yes | Company ID |
-
-**Response 200:**
-
-```json
-{
-  "status_code": 200,
-  "status_message": "Purchase initiated",
-  "data": {
-    "client_trx_id": "MVR-A1B2C3D4E5F6G7H8-1750786800",
-    "status": "PENDING",
-    "gv_response": {}
-  }
-}
-```
-
-**Status values:** `SUCCESS`, `PENDING`, `FAILED`
-
----
-
-### GET /digital/check_status.php
-
-Check the status of a digital purchase.
-
-**Auth:** Bearer Token
-
-**Query Parameters:**
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `client_trx_id` | string | Yes | ID returned from `/digital/purchase.php` |
-
-**Response 200:**
-
-```json
-{
-  "status_code": 200,
-  "status_message": "Transaction status retrieved",
-  "data": {
-    "client_transaction_id": "MVR-A1B2C3D4E5F6G7H8-1750786800",
-    "product_code": "TSEL5K",
-    "msisdn": "08123456789",
-    "status": "SUCCESS",
-    "server_transaction_id": "GV-999123",
-    "status_code": "00",
-    "sn": "1234567890",
-    "message": "Transaction success",
-    "created_at": "2026-06-24 10:30:00",
-    "updated_at": "2026-06-24 10:31:00"
-  }
-}
-```
-
----
-
-### GET /digital/check_balance.php
-
-Check the GrosirVoucher provider deposit balance. **Admin role only.**
-
-**Auth:** Bearer Token (role must be `admin`)
-
-**Response 200:**
-
-```json
-{
-  "status_code": 200,
-  "status_message": "Balance retrieved",
-  "data": {
-    "balance": 5000000,
-    "currency": "IDR"
-  }
-}
-```
 
 ---
 
@@ -2531,8 +2540,8 @@ Check the GrosirVoucher provider deposit balance. **Admin role only.**
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Supplier found",
+  "success": true,
+  "message": "Supplier found",
   "data": {
     "data": [
       {
@@ -2547,7 +2556,9 @@ Check the GrosirVoucher provider deposit balance. **Admin role only.**
       }
     ],
     "pagination": { "total": 5, "page": 1, "limit": 10, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 5, "page": 1, "limit": 10, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -2592,8 +2603,8 @@ Get supply orders, optionally filtered.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Success",
+  "success": true,
+  "message": "Success",
   "data": {
     "data": [
       {
@@ -2611,7 +2622,9 @@ Get supply orders, optionally filtered.
       }
     ],
     "pagination": { "total": 12, "page": 1, "limit": 10, "total_pages": 2 }
-  }
+  },
+  "meta": { "pagination": {"total": 12, "page": 1, "limit": 10, "total_pages": 2} },
+  "error": null
 }
 ```
 
@@ -2619,8 +2632,8 @@ Get supply orders, optionally filtered.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Success",
+  "success": true,
+  "message": "Success",
   "data": {
     "order": { "supply_order_id": "so_6abc", "status": "pending", "total_amount": 500000 },
     "items": [
@@ -2633,7 +2646,9 @@ Get supply orders, optionally filtered.
         "subtotal": 500000
       }
     ]
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2671,12 +2686,14 @@ Create a new supply order. Triggers a WhatsApp notification to the receiving com
 
 ```json
 {
-  "status_code": 201,
-  "status_message": "Supply order created successfully",
+  "success": true,
+  "message": "Supply order created successfully",
   "data": {
     "supply_order_id": "so_6abc",
     "order_code": "SO20260624143012001"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2712,15 +2729,17 @@ Update supply order status and optionally add shipping information.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Status updated successfully",
+  "success": true,
+  "message": "Status updated successfully",
   "data": {
     "supply_order_id": "so_6abc",
     "status": "shipped",
     "shipping_cost": 50000,
     "shipping_awb": "JNE001234567",
     "shipping": "JNE"
-  }
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2740,14 +2759,16 @@ Manage units of measurement (UOM).
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "UOM found",
+  "success": true,
+  "message": "UOM found",
   "data": {
     "data": [
       { "uom_id": "uom6abc", "uom_name": "Liter" }
     ],
     "pagination": { "total": 5, "page": 1, "limit": 10, "total_pages": 1 }
-  }
+  },
+  "meta": { "pagination": {"total": 5, "page": 1, "limit": 10, "total_pages": 1} },
+  "error": null
 }
 ```
 
@@ -2761,7 +2782,7 @@ Manage units of measurement (UOM).
 
 ### GET /notification/notification.php
 
-Trigger the weekly WhatsApp recap. Normally invoked by a cron job every Saturday at 21:00 WIB. Pass `?debug=1` to bypass the time guard during development.
+Trigger the weekly WhatsApp recap. Normally invoked by the server's cron (CLI) every Saturday at 23:00 WIB. Pass `?debug=1` to bypass the time guard during development.
 
 **Auth:** None
 
@@ -2776,9 +2797,10 @@ Trigger the weekly WhatsApp recap. Normally invoked by a cron job every Saturday
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "WhatsApp recap processed. Check per-company results.",
-  "results": [
+  "success": true,
+  "message": "WhatsApp recap processed. Check per-company results.",
+  "data": {
+    "results": [
     {
       "company_id": "company6abc123",
       "company_name": "Raki Coffee Sudirman",
@@ -2787,6 +2809,9 @@ Trigger the weekly WhatsApp recap. Normally invoked by a cron job every Saturday
       "whatsapp": { "success": true, "httpCode": 200 }
     }
   ]
+  },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2802,9 +2827,11 @@ Get the notification preferences for the authenticated user.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Notification settings",
-  "data": { "general_notif": true }
+  "success": true,
+  "message": "Notification settings",
+  "data": { "general_notif": true },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2828,9 +2855,11 @@ Update notification preferences.
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Notification settings updated",
-  "data": { "general_notif": false }
+  "success": true,
+  "message": "Notification settings updated",
+  "data": { "general_notif": false },
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2852,8 +2881,8 @@ Get all active drivers and their remaining stock. Driver phone numbers are parti
 
 ```json
 {
-  "status_code": 200,
-  "status_message": "Active drivers + stock found",
+  "success": true,
+  "message": "Active drivers + stock found",
   "data": [
     {
       "session_id": "ses_6abc123",
@@ -2869,7 +2898,9 @@ Get all active drivers and their remaining stock. Driver phone numbers are parti
         }
       ]
     }
-  ]
+  ],
+  "meta": null,
+  "error": null
 }
 ```
 
@@ -2877,24 +2908,41 @@ Get all active drivers and their remaining stock. Driver phone numbers are parti
 
 ## Error Responses
 
-All endpoints use a consistent error envelope:
+Every endpoint (except the CLI cron scripts, see the note at the top) answers errors with the same envelope:
 
 ```json
 {
-  "status_code": 400,
-  "status_message": "Human-readable error description"
+  "success": false,
+  "message": "Human-readable error description",
+  "data": null,
+  "meta": null,
+  "error": {
+    "code": "ERR_COMMON_001",
+    "message": "Human-readable error description",
+    "http_status": 422,
+    "details": {},
+    "request_id": "0195f0c2-…"
+  }
 }
 ```
 
-| Status Code | Meaning |
-|-------------|---------|
-| `400` | Bad Request — missing or invalid parameters |
-| `401` | Unauthorized — missing or invalid JWT token |
-| `403` | Forbidden — insufficient role |
-| `404` | Not Found — resource does not exist |
-| `405` | Method Not Allowed |
-| `500` | Internal Server Error |
+`error.code` is stable and listed in `core/ErrorCode.php`; `request_id` equals the `X-Request-ID` header. There is no `400`: every validation failure is `422` (a change from earlier versions, see A1-019). Clients should branch on `error.code`, not on the HTTP status alone.
+
+| HTTP | Meaning | Typical `error.code` |
+|------|---------|----------------------|
+| `401` | Missing, expired or invalid token / wrong credentials | `ERR_AUTH_003` / `ERR_AUTH_001` |
+| `403` | Authenticated but not allowed (role, outlet, or account not approved) | `ERR_COMMON_003` |
+| `404` | Resource does not exist | `ERR_COMMON_002` |
+| `405` | Method not allowed | `ERR_COMMON_006` |
+| `409` | Conflict: duplicate value or invalid state transition | `ERR_COMMON_008` |
+| `410` / `413` | Gone / payload too large | `ERR_COMMON_010` / `ERR_COMMON_011` |
+| `422` | Validation failure: a missing or malformed parameter (message safe to show), or per-field errors in `error.details.fields`. Also wrong/expired OTP | `ERR_COMMON_001` / `ERR_COMMON_007` / `ERR_AUTH_*` |
+| `423` | Resource is locked | `ERR_COMMON_012` |
+| `429` | Too many requests (`details.retry_after_seconds`) | `ERR_COMMON_004` |
+| `502` | Upstream service (gateway / storage) failed | `ERR_COMMON_013` |
+| `500` | Server error | `ERR_COMMON_005` |
+
 
 ---
 
-*Generated from source code. Last updated: 2026-06-24.*
+*Envelope, error table and examples synced with the code on 2026-12-20. Endpoints still missing here are listed by `php scripts/check_docs.php`.*
