@@ -133,7 +133,7 @@ function getAllIngredientCategory($conn, $schema, $params, $username, $page = 1,
         jsonResponse(200, 'Category found', $response);
     } else {
         $stmt->close();
-        jsonResponse(404, 'Category not found');
+        jsonEmptyList('Category not found');
     }
 }
 

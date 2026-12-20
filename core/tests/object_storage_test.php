@@ -59,6 +59,31 @@ check('proxy keyFromUrl', $proxy->keyFromUrl('https://getmovira.com/raki-api/med
 check('proxy keyFromUrl previous base', $proxy->keyFromUrl('https://old.example/b/menu/2026-09/x.jpg'), 'menu/2026-09/x.jpg');
 check('proxy keyFromUrl foreign', $proxy->keyFromUrl('https://elsewhere.example/media.php?key=raki%2Fx.webp'), null);
 
+
+// Presigned URLs (browser talks to the bucket directly; A3-029).
+$ps = new ObjectStorage('https://e.example', 'auto', 'b', 'AK', 'SECRET', 'https://api.example/media.php?key=', null, ['https://old.example/b']);
+$url = $ps->presign('PUT', 'raki/supply-payment/2026-12/a b.jpg', 600, 'image/jpeg', 1766188800);
+check('presign path', str_starts_with($url, 'https://e.example/b/raki/supply-payment/2026-12/a%20b.jpg?'), true);
+parse_str(parse_url($url, PHP_URL_QUERY), $q);
+check('presign algorithm', $q['X-Amz-Algorithm'], 'AWS4-HMAC-SHA256');
+check('presign credential', $q['X-Amz-Credential'], 'AK/20251220/auto/s3/aws4_request');
+check('presign date', $q['X-Amz-Date'], '20251220T000000Z');
+check('presign expires', $q['X-Amz-Expires'], '600');
+check('presign signs content-type', $q['X-Amz-SignedHeaders'], 'content-type;host');
+check('presign signature is sha256 hex', (bool)preg_match('/^[0-9a-f]{64}$/', $q['X-Amz-Signature']), true);
+$get = $ps->presign('GET', 'raki/supply-payment/2026-12/a b.jpg', 600, null, 1766188800);
+parse_str(parse_url($get, PHP_URL_QUERY), $g);
+check('presign GET signs host only', $g['X-Amz-SignedHeaders'], 'host');
+check('presign signature depends on method/headers', $g['X-Amz-Signature'] !== $q['X-Amz-Signature'], true);
+check('presign is deterministic', $ps->presign('GET', 'raki/supply-payment/2026-12/a b.jpg', 600, null, 1766188800), $get);
+parse_str(parse_url($ps->presign('GET', 'k.jpg', 99999999, null, 1766188800), PHP_URL_QUERY), $cap);
+check('presign expiry capped at 7 days', $cap['X-Amz-Expires'], '604800');
+
+check('private key', ObjectStorage::isPrivateKey('raki/supply-payment/2026-12/a.jpg'), true);
+check('menu key is not private', ObjectStorage::isPrivateKey('raki/menu/2026-12/a.webp'), false);
+check('currentKeyFromUrl own', $ps->currentKeyFromUrl('https://api.example/media.php?key=raki%2Fsupply-payment%2F2026-12%2Fa.jpg'), 'raki/supply-payment/2026-12/a.jpg');
+check('currentKeyFromUrl ignores previous base', $ps->currentKeyFromUrl('https://old.example/b/supply-payment/a.jpg'), null);
+
 $_ENV = [];
 try {
     ObjectStorage::fromEnv();

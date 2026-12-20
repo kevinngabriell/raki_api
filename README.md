@@ -50,7 +50,7 @@ Apply the SQL files under `migrations/` (including the `v1.2.0/` subfolder; `mig
 | `JWT_SECRET` | Secret used to sign/verify auth JWTs | *(no default — set this)* |
 | `OTP_PEPPER` | HMAC pepper for hashing OTP codes | *(no default — set this; OTP flows throw if unset)* |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated list of allowed CORS origins | `http://localhost:3000` |
-| `CRON_SECRET` | Shared secret for the scheduled cron endpoints (WA recap, weekly report). Also required, in `X-Cron-Secret` (or `?secret=`), for `notification/notification.php` over HTTP | *(set this)* |
+| `CRON_SECRET` | Shared secret for every scheduled cron script: `notification/daily_summary.php`, `outlet_daily_recap.php`, `wa_recap_cron.php`, `weekly_report_cron.php` and `notification.php`. They run from the CLI; over HTTP they need `CRON_HTTP_ENABLED=1` plus the secret in `X-Cron-Secret` | *(set this)* |
 | `MENU_MANAGER_ROLE_IDS` | Comma-separated role ids allowed to manage menu/category/package | `app_role6902bbb67a429` |
 | `MOVIRA_SSO_PUBLIC_KEY_PATH` | Path to the Movira Core SSO public key, for verifying SSO assertions | — |
 | `MOVIRA_SSO_ISSUER` | Expected issuer claim on Movira SSO assertions | — |

@@ -149,16 +149,7 @@ function getAllBonusSchema($conn, $schema, $params, $company_id, $page = 1, $lim
         jsonResponse(200, 'Bonus schema found', $response);
     } else {
         $query_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 404,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'GET',
-            'error_message' => 'Bonus schema not found',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
-        jsonResponse(404, 'Bonus schema not found');
+        jsonEmptyList('Bonus schema not found');
     }
 }
 
@@ -184,7 +175,7 @@ function getDetailBonusSchema($conn, $schema, $schema_id, $company_id){
     } else {
         $stmt->close();
         logApiError($conn, [
-            'error_level'   => 'error',
+            'error_level'   => 'warning',
             'http_status'   => 404,
             'endpoint'      => '/bonus/schema.php',
             'method'        => 'GET',

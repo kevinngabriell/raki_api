@@ -36,7 +36,17 @@ function supplyPaymentsFor(mysqli $conn, string $schema, array $orderIds): array
     $stmt->bind_param($types, ...$orderIds);
     $stmt->execute();
     $out = [];
+    $storage = null;
     foreach ($stmt->get_result() as $r) {
+        // Proofs are private: hand out a link that expires, never the stored URL (A3-029).
+        if ($r['proof_url']) {
+            try {
+                $storage ??= ObjectStorage::fromEnv();
+                $r['proof_url'] = DirectUpload::readUrl($storage, $r['proof_url']);
+            } catch (Throwable $e) {
+                error_log('supplyPaymentsFor: ' . $e->getMessage());
+            }
+        }
         $out[$r['supply_order_id']]['payments'][] = ['amount' => (int)$r['amount'], 'paid_on' => $r['paid_on'], 'method' => $r['method'], 'recorded_by' => $r['recorded_by'], 'proof_url' => $r['proof_url']];
         $out[$r['supply_order_id']]['paid'] = ($out[$r['supply_order_id']]['paid'] ?? 0) + (int)$r['amount'];
     }
@@ -265,10 +275,15 @@ function createOrderTransaction($conn, $schema, $input, $username){
                 . "Silakan dicek dan diproses melalui *Dashboard Raki* pada menu *Supply Order*.\n\n"
                 . "Terima kasih dan semangat selalu!";
 
-            $result = sendWhatsAppText($chatId, $text);
-
-            if (!$result['success']) {
-                error_log('Gagal kirim WhatsApp: ' . $result['raw']);
+            // A2-038 / A3-019: queued (retried by scripts/wa_outbox.php) and tried right after the answer. Sent inline only when the outbox is not available.
+            require_once __DIR__ . '/../core/WaOutbox.php';
+            if (waOutboxEnqueue($conn, $schema, $chatId, $text, 'supply_order', (string)$to_company_id, 'supply_order:' . $supply_order_id)) {
+                waOutboxSendAfterResponse($conn, $schema);
+            } else {
+                $result = sendWhatsAppText($chatId, $text);
+                if (!$result['success']) {
+                    error_log('Gagal kirim WhatsApp: ' . ($result['raw'] ?? ''));
+                }
             }
         }
 

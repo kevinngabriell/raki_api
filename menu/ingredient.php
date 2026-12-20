@@ -223,7 +223,7 @@ function getAllIngredient($conn, $schema, $params, $page = 1, $limit = 10, $acti
         jsonResponse(200, 'Ingredient found', $response);
     } else {
         $stmt->close();
-        jsonResponse(404, 'Ingredient not found');
+        jsonEmptyList('Ingredient not found');
     }
 }
 

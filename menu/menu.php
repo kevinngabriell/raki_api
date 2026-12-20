@@ -200,7 +200,7 @@ function getAllMenu($conn, $schema, $params, $page = 1, $limit = 50, $showAll = 
         jsonResponse(200, 'Menu found', $response);
     } else {
         $stmt->close();
-        jsonResponse(404, 'Menu not found');
+        jsonEmptyList('Menu not found');
     }
 }
 

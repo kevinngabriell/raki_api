@@ -1,7 +1,8 @@
 <?php
 // In-app notification feed (the bell). Rows live in app_notification; company_id scopes who sees them, user_id
 // NULL = everyone of that company.
-//   GET   /notification/feed.php?limit&unread=1   -> { unread_count, items: [{ id, type, title, body, read, created_at, resource_type, resource_id, company_id }] }
+//   GET   /notification/feed.php?page&limit&unread=1   -> { unread_count, items: [{ id, type, title, body, read, created_at, resource_type, resource_id, company_id }], pagination }
+//         page/limit like the other lists (limit at most 15); ?before=<created_at> still works as a cursor (next_before).
 //   PATCH /notification/feed.php { ids: [...] } | { all: true }    mark read
 require_once '../connection/db.php';
 require_once '../vendor/autoload.php';
@@ -35,39 +36,67 @@ $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
 
+/** Does the per-user read table exist (migration 024)? Without it the feed keeps using the shared is_read. */
+function notificationPerUserRead(mysqli $conn, string $schema): bool {
+    static $has = null;
+    if ($has === null) {
+        $stmt = $conn->prepare("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'app_notification_read' LIMIT 1");
+        $stmt->bind_param('s', $schema);
+        $stmt->execute();
+        $has = $stmt->get_result()->num_rows > 0;
+        $stmt->close();
+    }
+    return $has;
+}
+
 try {
     $companies = accessCompanyIds($conn, $decoded) ?: ['-'];
     [$in, $types] = accessInList($companies);
     $user = (string)($decoded->username ?? '');
+    $perUser = notificationPerUserRead($conn, $schema);
 
     switch ($_SERVER['REQUEST_METHOD']) {
         case 'GET':
             $limit = pageLimit($_GET['limit'] ?? null, 15);
+            $page = pageNumber($_GET['page'] ?? 1);
             $unreadOnly = in_array((string)($_GET['unread'] ?? ''), ['1', 'true'], true);
-            $where = "company_id IN ($in) AND (user_id IS NULL OR user_id = ?)";
-            $params = array_merge($companies, [$user]);
+            // Read state is per user (A3-024): for a notification meant for everyone, the user's own row in app_notification_read;
+            // for one addressed to this user, its is_read. A shared row with is_read = 1 was read before migration 024 and stays read for all.
+            $join = $perUser ? "LEFT JOIN {$schema}.app_notification_read r ON r.notification_id = n.notification_id AND r.username = ?" : '';
+            $isRead = $perUser ? '(CASE WHEN n.user_id IS NULL THEN (n.is_read = 1 OR r.notification_id IS NOT NULL) ELSE n.is_read = 1 END)' : '(n.is_read = 1)';
+            $where = "n.company_id IN ($in) AND (n.user_id IS NULL OR n.user_id = ?)";
+            $params = array_merge($perUser ? [$user] : [], $companies, [$user]);
+            $baseTypes = ($perUser ? 's' : '') . $types . 's';
 
-            $stmt = $conn->prepare("SELECT COUNT(*) FROM {$schema}.app_notification WHERE $where AND is_read = 0");
-            $stmt->bind_param($types . 's', ...$params);
+            $stmt = $conn->prepare("SELECT COUNT(*) FROM {$schema}.app_notification n $join WHERE $where AND NOT $isRead");
+            $stmt->bind_param($baseTypes, ...$params);
             $stmt->execute();
             $unread = (int)$stmt->get_result()->fetch_row()[0];
             $stmt->close();
 
-            // Older pages: ?before=<created_at of the last item you have> (cursor, A3-024). Without it, the newest page.
-            $pageWhere = $where . ($unreadOnly ? ' AND is_read = 0' : '');
-            $pageTypes = $types . 's';
+            // Pages like the other lists (?page&limit); ?before=<created_at of the last item> still works as a cursor (A3-024).
+            $pageWhere = $where . ($unreadOnly ? " AND NOT $isRead" : '');
+            $pageTypes = $baseTypes;
             $before = isset($_GET['before']) && is_string($_GET['before']) ? trim($_GET['before']) : '';
             if ($before !== '') {
                 $b = DateTime::createFromFormat('Y-m-d H:i:s', $before);
                 if (!$b || $b->format('Y-m-d H:i:s') !== $before) jsonResponse(422, 'before harus berformat YYYY-MM-DD HH:MM:SS');
-                $pageWhere .= ' AND created_at < ?';
+                $pageWhere .= ' AND n.created_at < ?';
                 $params[] = $before;
                 $pageTypes .= 's';
             }
-            $stmt = $conn->prepare("SELECT notification_id, type, title, message, is_read, created_at, resource_type, resource_id, company_id FROM {$schema}.app_notification
-                WHERE $pageWhere ORDER BY created_at DESC, notification_id DESC LIMIT ?");
+            $stmt = $conn->prepare("SELECT COUNT(*) FROM {$schema}.app_notification n $join WHERE $pageWhere");
+            $stmt->bind_param($pageTypes, ...$params);
+            $stmt->execute();
+            $total = (int)$stmt->get_result()->fetch_row()[0];
+            $stmt->close();
+            $offset = ($page - 1) * $limit;
+            $stmt = $conn->prepare("SELECT n.notification_id, n.type, n.title, n.message, $isRead AS is_read, n.created_at, n.resource_type, n.resource_id, n.company_id
+                FROM {$schema}.app_notification n $join
+                WHERE $pageWhere ORDER BY n.created_at DESC, n.notification_id DESC LIMIT ? OFFSET ?");
             $params[] = $limit;
-            $stmt->bind_param($pageTypes . 'i', ...$params);
+            $params[] = $offset;
+            $stmt->bind_param($pageTypes . 'ii', ...$params);
             $stmt->execute();
             $items = [];
             foreach ($stmt->get_result() as $r) {
@@ -75,29 +104,45 @@ try {
                             'created_at' => $r['created_at'], 'resource_type' => $r['resource_type'], 'resource_id' => $r['resource_id'], 'company_id' => $r['company_id']];
             }
             $stmt->close();
-            jsonResponse(200, 'Notifications fetched', ['unread_count' => $unread, 'items' => $items,
+            jsonResponse(200, 'Notifications fetched', ['unread_count' => $unread, 'items' => $items, 'pagination' => paginationMeta($total, $page, $limit),
                 'next_before' => count($items) === $limit ? $items[count($items) - 1]['created_at'] : null]);
             break;
 
         case 'PATCH':
             $inp = readJsonBody();
-            $where = "company_id IN ($in) AND (user_id IS NULL OR user_id = ?) AND is_read = 0";
-            $params = array_merge($companies, [$user]);
-            $ptypes = $types . 's';
+            $idSql = '';
+            $idParams = [];
+            $idTypes = '';
             if (empty($inp['all'])) {
                 $ids = array_values(array_filter(array_map('strval', (array)($inp['ids'] ?? []))));
                 if (!$ids) jsonResponse(422, 'ids (array) or all: true is required');
-                [$iin, $itypes] = accessInList($ids);
-                $where .= " AND notification_id IN ($iin)";
-                $params = array_merge($params, $ids);
-                $ptypes .= $itypes;
+                [$iin, $idTypes] = accessInList($ids);
+                $idSql = " AND n.notification_id IN ($iin)";
+                $idParams = $ids;
             }
-            $stmt = $conn->prepare("UPDATE {$schema}.app_notification SET is_read = 1, read_at = NOW() WHERE $where");
-            $stmt->bind_param($ptypes, ...$params);
+            $updated = 0;
+
+            // Notifications addressed to this user (or, without migration 024, everyone's too): is_read on the row.
+            $own = $perUser ? 'n.user_id = ?' : '(n.user_id IS NULL OR n.user_id = ?)';
+            $stmt = $conn->prepare("UPDATE {$schema}.app_notification n SET n.is_read = 1, n.read_at = NOW() WHERE n.company_id IN ($in) AND $own AND n.is_read = 0$idSql");
+            $stmt->bind_param($types . 's' . $idTypes, ...array_merge($companies, [$user], $idParams));
             $stmt->execute();
-            $n = $stmt->affected_rows;
+            $updated += $stmt->affected_rows;
             $stmt->close();
-            jsonResponse(200, 'Ditandai dibaca', ['updated' => $n]);
+
+            // Notifications for everyone: only this user's own read row is added, nobody else's badge changes.
+            if ($perUser) {
+                $stmt = $conn->prepare("INSERT INTO {$schema}.app_notification_read (notification_id, username)
+                    SELECT n.notification_id, ? FROM {$schema}.app_notification n
+                    LEFT JOIN {$schema}.app_notification_read r ON r.notification_id = n.notification_id AND r.username = ?
+                    WHERE n.company_id IN ($in) AND n.user_id IS NULL AND n.is_read = 0 AND r.notification_id IS NULL$idSql
+                    ON DUPLICATE KEY UPDATE notification_id = notification_id");
+                $stmt->bind_param('ss' . $types . $idTypes, ...array_merge([$user, $user], $companies, $idParams));
+                $stmt->execute();
+                $updated += $stmt->affected_rows;
+                $stmt->close();
+            }
+            jsonResponse(200, 'Ditandai dibaca', ['updated' => $updated]);
             break;
 
         default:

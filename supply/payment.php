@@ -1,5 +1,6 @@
 <?php
-// POST /supply/payment.php (multipart) { supply_order_id, amount, paid_on (YYYY-MM-DD), method: tunai|transfer, proof? (image) }
+// POST /supply/payment.php { supply_order_id, amount, paid_on (YYYY-MM-DD), method: tunai|transfer, proof_key? }
+// proof_key comes from POST /supply/payment_upload.php (the file goes straight to the bucket). Legacy: multipart with proof (image) still works.
 // Payments of a Mitra's completed supply order to pusat. Partial payments are allowed; paying more than the
 // remaining bill is refused. recorded_by comes from the token. The payments come back on order.php (list + detail).
 require_once '../connection/db.php';
@@ -11,7 +12,7 @@ require_once '../log.php';
 $decoded = requireAuth();
 $conn = DB::conn();
 $schema = DB_SCHEMA;
-$proofUrl = $proofThumb = null;
+$proofUrl = null;
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') jsonResponse(405, 'Method Not Allowed');
@@ -44,10 +45,23 @@ try {
         jsonResponse(409, 'Pembayaran hanya untuk order Mitra yang sudah diterima', ['reason' => 'not_billable']);
     }
 
-    // The proof is uploaded BEFORE the transaction opens: a slow object store must not hold the order row locked, and a failed
-    // payment removes the file again below (A3-029).
+    // The proof never needs to pass through PHP: the client PUTs it to the bucket with a presigned URL (supply/payment_upload.php)
+    // and sends only proof_key here. Checked BEFORE the transaction opens so a slow object store cannot hold the order row locked,
+    // and a failed payment removes the file again below (A3-029).
     $proofUrl = null;
-    if (!empty($_FILES['proof']) && ($_FILES['proof']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+    $proofKey = trim((string)($in['proof_key'] ?? ''));
+    if ($proofKey !== '') {
+        $proofUrl = DirectUpload::claim(ObjectStorage::fromEnv(), $proofKey);
+        $stmt = $conn->prepare("SELECT 1 FROM {$schema}.supply_payment WHERE proof_url = ? LIMIT 1");
+        $stmt->bind_param('s', $proofUrl);
+        $stmt->execute();
+        $used = $stmt->get_result()->num_rows > 0;
+        $stmt->close();
+        if ($used) {
+            $proofUrl = null;
+            jsonResponse(409, 'Bukti ini sudah dipakai pembayaran lain', ['reason' => 'proof_used']);
+        }
+    } elseif (!empty($_FILES['proof']) && ($_FILES['proof']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
         [$proofUrl] = handle_menu_image_upload($_FILES['proof'], 'supply-payment', false);
     }
 

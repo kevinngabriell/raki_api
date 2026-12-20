@@ -4,7 +4,7 @@
 // status = 'completed' (docs/DESIGN_VOID_REFUND.md). Owner / Mitra only. Refused (409) when the day's setoran is finished,
 // when the sale is already voided, or when it has a refund: after the day is closed only a refund is possible.
 // Effects, in one DB transaction: audit snapshot, status change, voucher code usable again, voucher usage removed.
-// Bonus cups, session stock and the omzet drop out through the status filter. Points are not touched yet (B8).
+// Bonus cups, session stock and the omzet drop out through the status filter. The member's stamp is taken back (core/Stamp.php).
 
 require_once '../connection/db.php';
 require_once '../vendor/autoload.php';
@@ -87,6 +87,9 @@ try {
         $stmt->bind_param('s', $transactionId);
         $stmt->execute();
         $stmt->close();
+
+        // The sale's stamp goes back with it (A2-031).
+        stampReverse($conn, $schema, $transactionId, $actor);
 
         $conn->commit();
     } catch (Throwable $e) {

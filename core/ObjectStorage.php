@@ -119,6 +119,94 @@ final class ObjectStorage
         return str_ends_with($this->publicBaseUrl, '=');
     }
 
+    /** Folder names (below S3_KEY_PREFIX) whose objects are never served by media.php, only via short-lived presigned URLs. */
+    public const PRIVATE_FOLDERS = ['supply-payment'];
+
+    public static function isPrivateKey(string $key): bool
+    {
+        foreach (explode('/', $key) as $segment) {
+            if (in_array($segment, self::PRIVATE_FOLDERS, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Key of a URL that points at the CURRENT base only (not S3_PREVIOUS_PUBLIC_BASE_URLS, whose objects are on another store). */
+    public function currentKeyFromUrl(?string $url): ?string
+    {
+        if ($url === null || $url === '') {
+            return null;
+        }
+        $only = new self($this->endpoint, $this->region, $this->bucket, $this->accessKey, $this->secretKey, $this->publicBaseUrl, $this->acl, []);
+        return $only->keyFromUrl($url);
+    }
+
+    /**
+     * Presigned URL (SigV4, query-string form) so the browser talks to the bucket directly and the PHP worker never carries the bytes.
+     * PUT: the client must send the same Content-Type that was signed. GET: opens the private object until it expires.
+     */
+    public function presign(string $method, string $key, int $expiresSeconds, ?string $contentType = null, ?int $now = null): string
+    {
+        $parts = parse_url($this->endpoint);
+        if (!$parts || empty($parts['host'])) {
+            throw new RuntimeException('S3_ENDPOINT is not a valid URL');
+        }
+        $host = $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        $scheme = $parts['scheme'] ?? 'https';
+        $uri = rtrim($parts['path'] ?? '', '/') . '/' . rawurlencode($this->bucket) . '/'
+            . implode('/', array_map('rawurlencode', explode('/', $key)));
+
+        $amzDate = gmdate('Ymd\THis\Z', $now ?? time());
+        $date = substr($amzDate, 0, 8);
+        $scope = "$date/{$this->region}/" . self::SERVICE . '/aws4_request';
+
+        $headers = ['host' => $host];
+        if ($contentType !== null) {
+            $headers['content-type'] = $contentType;
+        }
+        ksort($headers);
+        $signedHeaders = implode(';', array_keys($headers));
+
+        $query = [
+            'X-Amz-Algorithm'     => 'AWS4-HMAC-SHA256',
+            'X-Amz-Credential'    => "{$this->accessKey}/$scope",
+            'X-Amz-Date'          => $amzDate,
+            'X-Amz-Expires'       => (string)max(1, min($expiresSeconds, 604800)),
+            'X-Amz-SignedHeaders' => $signedHeaders,
+        ];
+        ksort($query);
+        $canonicalQuery = implode('&', array_map(fn($k, $v) => rawurlencode($k) . '=' . rawurlencode($v), array_keys($query), $query));
+
+        $canonicalHeaders = '';
+        foreach ($headers as $name => $value) {
+            $canonicalHeaders .= "$name:" . trim(preg_replace('/\s+/', ' ', $value)) . "\n";
+        }
+        $canonicalRequest = implode("\n", [$method, $uri, $canonicalQuery, $canonicalHeaders, $signedHeaders, 'UNSIGNED-PAYLOAD']);
+        $stringToSign = implode("\n", ['AWS4-HMAC-SHA256', $amzDate, $scope, hash('sha256', $canonicalRequest)]);
+
+        $kDate    = hash_hmac('sha256', $date, 'AWS4' . $this->secretKey, true);
+        $kRegion  = hash_hmac('sha256', $this->region, $kDate, true);
+        $kService = hash_hmac('sha256', self::SERVICE, $kRegion, true);
+        $kSigning = hash_hmac('sha256', 'aws4_request', $kService, true);
+        $signature = hash_hmac('sha256', $stringToSign, $kSigning);
+
+        return "$scheme://$host$uri?$canonicalQuery&X-Amz-Signature=$signature";
+    }
+
+    /** Size and content type of an object, or null if it does not exist. */
+    public function head(string $key): ?array
+    {
+        $status = $this->request('HEAD', $key, '', [], $body, $respHeaders);
+        if ($status === 404) {
+            return null;
+        }
+        if ($status < 200 || $status >= 300) {
+            throw new RuntimeException("Object storage HEAD $key failed (HTTP $status)");
+        }
+        return ['size' => (int)($respHeaders['content-length'] ?? 0), 'type' => strtolower(trim(explode(';', $respHeaders['content-type'] ?? '')[0]))];
+    }
+
     /** Object key for a URL that lives in this bucket, null for anything else (e.g. legacy local-disk URLs). */
     public function keyFromUrl(?string $url): ?string
     {
@@ -190,7 +278,7 @@ final class ObjectStorage
         return "AWS4-HMAC-SHA256 Credential=$accessKey/$scope, SignedHeaders=$signedHeaders, Signature=$signature";
     }
 
-    private function request(string $method, string $key, string $body, array $extraHeaders, ?string &$responseBody): int
+    private function request(string $method, string $key, string $body, array $extraHeaders, ?string &$responseBody, ?array &$responseHeaders = null): int
     {
         $parts = parse_url($this->endpoint);
         if (!$parts || empty($parts['host'])) {
@@ -229,8 +317,15 @@ final class ObjectStorage
             CURLOPT_HTTPHEADER     => $curlHeaders,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT        => 30,
+            CURLOPT_NOBODY         => $method === 'HEAD',
+            CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$responseHeaders): int {
+                if (str_contains($line, ':')) {
+                    [$n, $v] = explode(':', $line, 2);
+                    $responseHeaders[strtolower(trim($n))] = trim($v);
+                }
+                return strlen($line);
+            },
         ]);
         if ($body !== '') {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);

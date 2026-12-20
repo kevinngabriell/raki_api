@@ -155,6 +155,8 @@ final class RequestLogger
             }
         }
 
+        ResponseCache::noteRequest((string)($_SERVER['REQUEST_METHOD'] ?? 'CLI'), $httpCode); // A3-018: a successful write drops cached reports
+
         if (!self::shouldPersist($httpCode)) {
             return;
         }

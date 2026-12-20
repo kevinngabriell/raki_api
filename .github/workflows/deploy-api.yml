@@ -56,11 +56,11 @@ jobs:
             php "$t"
           done
 
-      # Informasi saja (tidak menggagalkan deploy): endpoint yang belum ada di docs/API_DOCUMENTATION.md. Pakai --strict kalau sudah bersih.
+      # Gagal bila ada file endpoint yang belum disebut di docs/API_DOCUMENTATION.md (A3-040).
       - name: Check endpoint docs
         run: |
           cd "$APP_DIR"
-          php scripts/check_docs.php || true
+          php scripts/check_docs.php --strict
 
       # Retensi 90 hari untuk jejak audit dan log Raki (scripts/purge.php). Dipasang ulang tiap deploy; gagal tidak menggagalkan deploy.
       - name: Ensure daily purge cron

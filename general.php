@@ -5,11 +5,14 @@ require_once __DIR__ . '/core/ApiException.php';
 require_once __DIR__ . '/core/Response.php';
 require_once __DIR__ . '/core/RequestLogger.php';
 require_once __DIR__ . '/core/ObjectStorage.php';
+require_once __DIR__ . '/core/DirectUpload.php';
 require_once __DIR__ . '/core/Access.php';
 require_once __DIR__ . '/core/Auth.php';
 require_once __DIR__ . '/core/RateLimiter.php';
 require_once __DIR__ . '/core/Audit.php';
 require_once __DIR__ . '/core/Sellable.php';
+require_once __DIR__ . '/core/ResponseCache.php';
+require_once __DIR__ . '/core/Stamp.php';
 
 $isCli = php_sapi_name() === 'cli';
 
@@ -88,7 +91,7 @@ const MAX_PAGE_LIMIT = 15;
  * Reports used to run for any range at all, so one request for "2000-01-01 to today" held the database for minutes (A3-018).
  * @return array{0:string,1:string}
  */
-function requireDateRange($start, $end, int $maxDays = 366): array {
+function requireDateRange($start, $end, int $maxDays = 365): array {
     $s = is_string($start) ? DateTime::createFromFormat('!Y-m-d', $start) : false;
     $e = is_string($end) ? DateTime::createFromFormat('!Y-m-d', $end) : false;
     if (!$s || !$e || $s->format('Y-m-d') !== $start || $e->format('Y-m-d') !== $end) {
@@ -150,6 +153,7 @@ function jsonResponse($code, $message, $data = []): never
         $meta = (is_array($data) && isset($data['pagination']) && is_array($data['pagination']))
             ? ['pagination' => $data['pagination']]
             : null;
+        ResponseCache::store((int)$code, $message, $data); // A3-018: no-op unless a report asked for caching
         Response::success($data, $meta, $code, (string)$message);
     }
 
@@ -234,6 +238,15 @@ function isMenuManager(object $decoded): bool {
 /** Mitra/Franchise may read the full menu catalog (GET show_all), never change it. */
 function isMenuReader(object $decoded): bool {
     return ($decoded->role ?? '') === ACCESS_ROLE_MITRA;
+}
+
+/**
+ * An empty LIST answers 404 on purpose (owner decision, A3-036): "200 with []" would claim there is data. The body carries
+ * reason "empty_list" so a client can tell "nothing yet" from a wrong id/URL. Clients (dashboard lib/paginate.ts, lib/api.ts
+ * isEmptyList) treat it as an empty list. It is not an error, so it is not logged as one.
+ */
+function jsonEmptyList(string $message): never {
+    jsonResponse(404, $message, ['reason' => 'empty_list']);
 }
 
 /** Logs (via log.php) and sends an error response. */

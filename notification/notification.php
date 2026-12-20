@@ -383,11 +383,24 @@ foreach ($targets as $target) {
         $text = implode("\n", $textLines);
     }
 
+    // Once per outlet per week (A3-025); ?debug=1 outside production skips the claim.
+    $weekKey = $now->format('o-\\WW');
+    $claimed = ($isDebug ?? false) || cronClaim($conn, $schema, 'weekly_wa_recap', (string)$companyId, $weekKey);
+    if (!$claimed) {
+        if ($isCli) {
+            echo "[" . $now->format('Y-m-d H:i:s') . "] SKIP [{$companyId}]: already sent this week\n";
+        }
+        $results[] = ['company_id' => $companyId, 'success' => true, 'skipped' => 'already_sent'];
+        continue;
+    }
+
     $waResult = sendWhatsAppText(waChatId($picContact), $text);
     $success  = $waResult['success'] ?? false;
 
     if ($success) {
         $anySuccess = true;
+    } elseif (!($isDebug ?? false)) {
+        cronRelease($conn, $schema, 'weekly_wa_recap', (string)$companyId, $weekKey);
     }
 
     if ($isCli) {

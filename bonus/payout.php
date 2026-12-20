@@ -4,11 +4,14 @@
 //   POST   { company_id, paid_on, items: [{ username, week_start, amount }] }   paid_by comes from the token
 //   DELETE ?company_id&username&week_start       undo a mistake
 // Owner (any own outlet) or Mitra (own outlet). week_start is the Monday of the Mon-Sat bonus week.
+// The amount is always the one the server works out from that week's sales and the outlet's bonus tiers (A3-023):
+// `amount` in the body is optional and only checked against it, so a payout can't be typed to any figure.
 require_once '../connection/db.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
+require_once __DIR__ . '/lib.php';
 
 function payoutDate($v, string $field): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$v);
@@ -69,28 +72,54 @@ try {
             $stmt->close();
 
             $clean = [];
+            $today = date('Y-m-d');
             foreach ($items as $i => $it) {
                 if (!is_array($it)) jsonResponse(422, "items[$i] tidak valid");
                 $u = is_string($it['username'] ?? null) ? $it['username'] : '';
                 if (!in_array($u, $abangs, true)) jsonResponse(422, "items[$i]: $u bukan abang outlet ini");
-                $amount = bonusPayoutAmount($it['amount'] ?? null);
-                if ($amount === null) jsonResponse(422, "items[$i]: amount harus bilangan bulat >= 0");
-                $clean[] = [$u, payoutMonday($it['week_start'] ?? null, "items[$i].week_start"), $amount];
+                $week = payoutMonday($it['week_start'] ?? null, "items[$i].week_start");
+                // Only a finished week (its Saturday is today or earlier) has a final bonus.
+                if ((new DateTime($week))->modify('+5 days')->format('Y-m-d') > $today) jsonResponse(422, "items[$i]: minggu $week belum selesai");
+                $given = null;
+                if (array_key_exists('amount', $it) && $it['amount'] !== null) {
+                    $given = bonusPayoutAmount($it['amount']);
+                    if ($given === null) jsonResponse(422, "items[$i]: amount harus bilangan bulat >= 0");
+                }
+                $clean[] = [$u, $week, $given];
+            }
+
+            // What each abang earned that week, from sales and the outlet's tiers.
+            $byWeek = [];
+            foreach ($clean as [$u, $week]) $byWeek[$week][$u] = true;
+            $earned = [];
+            foreach ($byWeek as $week => $users) $earned[$week] = bonusWeekAmounts($conn, $schema, $companyId, $week, array_keys($users));
+            foreach ($clean as $i => [$u, $week, $given]) {
+                $amount = $earned[$week][$u];
+                if ($amount <= 0) jsonResponse(422, "items[$i]: $u tidak punya bonus di minggu $week");
+                if ($given !== null && $given !== $amount) jsonResponse(422, "items[$i]: amount $given tidak sesuai bonus $u minggu $week (seharusnya $amount)");
+                $clean[$i][2] = $amount;
             }
 
             $by = $decoded->username;
             $conn->begin_transaction();
             try {
-                // A week already marked paid keeps its first record.
-                $stmt = $conn->prepare("INSERT IGNORE INTO {$schema}.bonus_payout (company_id, username, week_start, amount, paid_on, paid_by) VALUES (?, ?, ?, ?, ?, ?)");
+                // A week already marked paid keeps its first record: that is the duplicate-key error (1062) and nothing else;
+                // any other failure (bad data, out of range) is a real error and rolls everything back.
+                $stmt = $conn->prepare("INSERT INTO {$schema}.bonus_payout (company_id, username, week_start, amount, paid_on, paid_by) VALUES (?, ?, ?, ?, ?, ?)");
                 $saved = 0;
+                $fresh = [];
                 foreach ($clean as [$u, $week, $amount]) {
                     $stmt->bind_param('sssiss', $companyId, $u, $week, $amount, $paidOn, $by);
-                    $stmt->execute();
-                    $saved += $stmt->affected_rows;
+                    try {
+                        $stmt->execute();
+                        $saved++;
+                        $fresh[] = [$u, $week, $amount];
+                    } catch (mysqli_sql_exception $e) {
+                        if ((int)$e->getCode() !== 1062) throw $e;
+                    }
                 }
                 $stmt->close();
-                foreach ($clean as [$u, $week, $amount]) {
+                foreach ($fresh as [$u, $week, $amount]) {
                     auditLog($conn, $decoded, 'bonus.payout', 'bonus_payout', "$companyId|$u|$week", null, ['amount' => $amount, 'paid_on' => $paidOn]);
                 }
                 $conn->commit();

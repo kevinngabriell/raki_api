@@ -38,6 +38,7 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     }
 
     [$startDate, $endDate] = requireDateRange($startDate, $endDate);
+    ResponseCache::begin('statistic', $actor, ResponseCache::ttlForRange($endDate));
 
     $startDateTime = $startDate . ' 00:00:00';
     $endDateTime   = $endDate . ' 23:59:59';

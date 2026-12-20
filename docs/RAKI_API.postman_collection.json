@@ -528,6 +528,126 @@
             },
             "description": "Approve or reject a pending account. Owner role only.\n\n- action: 'approve' or 'reject'\n- app_role_id: required when approve (must be a grantable role: mitra, franchise, abang, outlet)\n- company_id: optional when approve (defaults to owner's company)\n- reason: optional when reject"
           }
+        },
+        {
+          "name": "Refresh Token",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/account/refresh.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "account",
+                "refresh.php"
+              ]
+            },
+            "description": "Exchange a token that expired at most 30 days ago for a new 8-hour token. Bearer may already be expired. See docs/SESSION_REFRESH.md."
+          }
+        },
+        {
+          "name": "Cashiers of Outlet",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/account/cashiers.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "account",
+                "cashiers.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                }
+              ]
+            },
+            "description": "Accounts that make sales in the outlet (outlet kasir and abang). Owner / Mitra."
+          }
+        },
+        {
+          "name": "Company Code - Get",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/account/company_code.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "account",
+                "company_code.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                }
+              ]
+            },
+            "description": "Current signup code of an outlet and whether it is active."
+          }
+        },
+        {
+          "name": "Company Code - Generate",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/account/company_code.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "account",
+                "company_code.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\"\n}"
+            },
+            "description": "Owner only. The previous code stops working at once."
+          }
+        },
+        {
+          "name": "Company Code - Switch On/Off",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/account/company_code.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "account",
+                "company_code.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"is_active\": false\n}"
+            },
+            "description": "Owner only."
+          }
         }
       ]
     },
@@ -1211,6 +1331,33 @@
             "description": "Delete. 409 while any ingredient uses it. Owner role only (app_role6902bbb67a429); other roles get 403."
           },
           "response": []
+        },
+        {
+          "name": "Category Order",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/menu/category_order.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "menu",
+                "category_order.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"category_ids\": [\n    \"cat001\",\n    \"cat002\"\n  ]\n}"
+            },
+            "description": "Saves the full order of the categories. Menu manager (Owner)."
+          }
         }
       ]
     },
@@ -1442,6 +1589,57 @@
             },
             "description": "Get the next queue number for the company (atomic counter, per day)."
           }
+        },
+        {
+          "name": "Menu Snapshot (offline)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/pos/menu-snapshot.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pos",
+                "menu-snapshot.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}",
+                  "description": "Optional"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sync Offline Sales",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pos/sync.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pos",
+                "sync.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transactions\": []\n}"
+            },
+            "description": "Each sale is saved on its own with the same rules as POST /transaction/index.php."
+          }
         }
       ]
     },
@@ -1540,6 +1738,83 @@
               ]
             },
             "description": "Delete a transaction. Verifies company ownership before deleting. Atomic (wrapped in transaction)."
+          }
+        },
+        {
+          "name": "Refund - List",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/transaction/refund.php?transaction_id=trx001",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transaction",
+                "refund.php"
+              ],
+              "query": [
+                {
+                  "key": "transaction_id",
+                  "value": "trx001"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Refund - Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/transaction/refund.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transaction",
+                "refund.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transaction_id\": \"trx001\",\n  \"amount\": 10000,\n  \"method\": \"cash\",\n  \"reason\": \"Salah pesanan\",\n  \"items\": [\n    {\n      \"detail_id\": \"detail001\",\n      \"quantity\": 1\n    }\n  ]\n}"
+            },
+            "description": "Owner / Mitra. items is optional (without it only money is returned)."
+          }
+        },
+        {
+          "name": "Void Transaction",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/transaction/void.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "transaction",
+                "void.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transaction_id\": \"trx001\",\n  \"reason\": \"Salah input\"\n}"
+            },
+            "description": "Owner / Mitra. 409 when the day setoran is finished, already voided, or has a refund."
           }
         }
       ]
@@ -1672,6 +1947,91 @@
               ]
             },
             "description": "Weekly sales report: company summary, payment breakdown, cashier performance, top products, week-over-week growth."
+          }
+        },
+        {
+          "name": "Hourly (Jam Ramai)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/dashboard/hourly.php?company_id={{company_id}}&date=2026-12-20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "dashboard",
+                "hourly.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "date",
+                  "value": "2026-12-20"
+                }
+              ]
+            },
+            "description": "Cups per hour for the date and the same weekday a week earlier."
+          }
+        },
+        {
+          "name": "Forecast (Prediksi Produksi)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/dashboard/forecast.php?company_id={{company_id}}&date=2026-12-21",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "dashboard",
+                "forecast.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "date",
+                  "value": "2026-12-21",
+                  "description": "Optional, default tomorrow"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Payments Live",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/dashboard/payments_live.php?company_id={{company_id}}&date=2026-12-20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "dashboard",
+                "payments_live.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "date",
+                  "value": "2026-12-20",
+                  "description": "Optional, default today"
+                }
+              ]
+            },
+            "description": "Money taken per payment method for one day."
           }
         }
       ]
@@ -1978,6 +2338,84 @@
               ]
             }
           }
+        },
+        {
+          "name": "Check Voucher (POS preview)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/voucher/check.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "voucher",
+                "check.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"code\": \"KODE123\",\n  \"channel\": \"outlet\",\n  \"items\": [\n    {\n      \"menu_id\": \"menu001\",\n      \"quantity\": 2,\n      \"unit_price\": 20000\n    }\n  ]\n}"
+            },
+            "description": "Writes nothing; POST /transaction/index.php validates again and records the use."
+          }
+        },
+        {
+          "name": "Voucher Codes (unique batch)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/voucher/codes.php?voucher_id=voucher001",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "voucher",
+                "codes.php"
+              ],
+              "query": [
+                {
+                  "key": "voucher_id",
+                  "value": "voucher001"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Discount Usage",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/discount/usage.php?kind=voucher&id=voucher001",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "discount",
+                "usage.php"
+              ],
+              "query": [
+                {
+                  "key": "kind",
+                  "value": "voucher",
+                  "description": "voucher | promo"
+                },
+                {
+                  "key": "id",
+                  "value": "voucher001"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -2250,6 +2688,96 @@
               ]
             }
           }
+        },
+        {
+          "name": "Bonus Payout - List",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bonus/payout.php?company_id={{company_id}}&start=2026-12-01&end=2026-12-20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "bonus",
+                "payout.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "start",
+                  "value": "2026-12-01"
+                },
+                {
+                  "key": "end",
+                  "value": "2026-12-20"
+                }
+              ]
+            },
+            "description": "Weekly bonuses already paid out. week_start is the Monday of the Mon-Sat bonus week."
+          }
+        },
+        {
+          "name": "Bonus Payout - Pay",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/bonus/payout.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "bonus",
+                "payout.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"paid_on\": \"2026-12-20\",\n  \"items\": [\n    {\n      \"username\": \"abang1\",\n      \"week_start\": \"2026-12-14\"\n    }\n  ]\n}"
+            },
+            "description": "The amount is computed by the server; an optional \"amount\" is only checked against it."
+          }
+        },
+        {
+          "name": "Bonus Payout - Undo",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/bonus/payout.php?company_id={{company_id}}&username={{username}}&week_start=2026-12-14",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "bonus",
+                "payout.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "username",
+                  "value": "{{username}}"
+                },
+                {
+                  "key": "week_start",
+                  "value": "2026-12-14"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -2317,6 +2845,116 @@
               ]
             },
             "description": "Calculate weekly bonus achievement for all drivers in the company."
+          }
+        },
+        {
+          "name": "Edit Abang",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/abang/index.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "abang",
+                "index.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"abang1\",\n  \"company_id\": \"{{company_id}}\",\n  \"full_name\": \"Nama Baru\",\n  \"new_username\": \"abang.baru\",\n  \"phone_number\": \"628111222333\"\n}"
+            },
+            "description": "Owner / Mitra. Renaming moves every stored reference and invalidates the old token."
+          }
+        },
+        {
+          "name": "Deactivate / Activate Abang",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/abang/index.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "abang",
+                "index.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"abang1\",\n  \"company_id\": \"{{company_id}}\",\n  \"action\": \"deactivate\"\n}"
+            },
+            "description": "action: deactivate | activate. Deactivating closes any open work session."
+          }
+        },
+        {
+          "name": "Abang Locations",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/abang/locations.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "abang",
+                "locations.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                }
+              ]
+            },
+            "description": "Latest known position of every abang with an open session."
+          }
+        },
+        {
+          "name": "Abang Session History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/session/history.php?username={{username}}&start_date=2026-12-01&end_date=2026-12-20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "session",
+                "history.php"
+              ],
+              "query": [
+                {
+                  "key": "username",
+                  "value": "{{username}}"
+                },
+                {
+                  "key": "start_date",
+                  "value": "2026-12-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2026-12-20"
+                }
+              ]
+            },
+            "description": "Past work sessions of one abang. Owner / Mitra."
           }
         }
       ]
@@ -2464,6 +3102,138 @@
               ]
             }
           }
+        },
+        {
+          "name": "Sales Target - Get",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/settings/target.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "settings",
+                "target.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sales Target - Set",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/settings/target.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "settings",
+                "target.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"daily_target\": 500000,\n  \"monthly_target\": 12000000\n}"
+            },
+            "description": "Owner only. 0 or null clears a target."
+          }
+        },
+        {
+          "name": "WA Recap - Get",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/settings/wa-recap.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "settings",
+                "wa-recap.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "WA Recap - Save",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/settings/wa-recap.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "settings",
+                "wa-recap.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"enabled\": true,\n  \"send_time\": \"20:00\",\n  \"destination\": null\n}"
+            },
+            "description": "destination null/empty = the outlet PIC contact."
+          }
+        },
+        {
+          "name": "WA Recap - Send Now",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/settings/wa-recap.php?action=send",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "settings",
+                "wa-recap.php"
+              ],
+              "query": [
+                {
+                  "key": "action",
+                  "value": "send"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\"\n}"
+            }
+          }
         }
       ]
     },
@@ -2600,37 +3370,960 @@
             },
             "description": "Cron endpoint. Sends weekly report emails to business owners. Requires secret query param."
           }
-        }
-      ]
-    },
-    {
-      "name": "Public",
-      "description": "Public endpoints (no authentication required)",
-      "item": [
+        },
         {
-          "name": "Active Driver Stocks",
+          "name": "Feed",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{base_url}}/public/active-driver-stocks.php",
+              "raw": "{{base_url}}/notification/feed.php?page=1&limit=15&unread=1",
               "host": [
                 "{{base_url}}"
               ],
               "path": [
-                "public",
-                "active-driver-stocks.php"
+                "notification",
+                "feed.php"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "15"
+                },
+                {
+                  "key": "unread",
+                  "value": "1",
+                  "description": "Optional"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Feed - Mark Read",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/notification/feed.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notification",
+                "feed.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ids\": [\n    \"notif001\"\n  ]\n}"
+            },
+            "description": "Or { \"all\": true }."
+          }
+        },
+        {
+          "name": "Weekly Report Email - Preview",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/notification/weekly_report_email.php?company_id={{company_id}}&start_date=2026-12-08&end_date=2026-12-14&mode=preview",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notification",
+                "weekly_report_email.php"
               ],
               "query": [
                 {
                   "key": "company_id",
-                  "value": "{{company_id}}",
-                  "description": "Optional: filter by company",
-                  "disabled": true
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "start_date",
+                  "value": "2026-12-08"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2026-12-14"
+                },
+                {
+                  "key": "mode",
+                  "value": "preview",
+                  "description": "data | preview"
                 }
               ]
             },
-            "description": "Get active driver sessions and their remaining stock. Public endpoint, phone numbers are masked."
+            "description": "Owner only."
+          }
+        },
+        {
+          "name": "Weekly Report Email - Send",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/notification/weekly_report_email.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notification",
+                "weekly_report_email.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"start_date\": \"2026-12-08\",\n  \"end_date\": \"2026-12-14\",\n  \"to\": \"owner@example.com\",\n  \"recipient_name\": \"Owner\"\n}"
+            },
+            "description": "Owner only."
+          }
+        },
+        {
+          "name": "WA Recap Cron",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Cron-Secret",
+                "value": "{{cron_secret}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/notification/wa_recap_cron.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notification",
+                "wa_recap_cron.php"
+              ]
+            },
+            "description": "Cron only: CLI, or HTTP with CRON_HTTP_ENABLED=1 and X-Cron-Secret."
+          }
+        },
+        {
+          "name": "Weekly WA Notification (cron)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Cron-Secret",
+                "value": "{{cron_secret}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/notification/notification.php?debug=1",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "notification",
+                "notification.php"
+              ],
+              "query": [
+                {
+                  "key": "debug",
+                  "value": "1",
+                  "description": "Non-production only"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Supply",
+      "item": [
+        {
+          "name": "Supplier - List",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/supply/supplier.php?page=1&limit=10&params=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "supplier.php"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                },
+                {
+                  "key": "params",
+                  "value": ""
+                }
+              ]
+            },
+            "description": "Empty list = 404 with data.reason \"empty_list\"."
+          }
+        },
+        {
+          "name": "Supplier - Detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/supply/supplier.php?supplier_id=supplier001",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "supplier.php"
+              ],
+              "query": [
+                {
+                  "key": "supplier_id",
+                  "value": "supplier001"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Supplier - Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/supplier.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "supplier.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supplier_name\": \"PT Susu Segar\",\n  \"contact_person\": \"Andi\",\n  \"phone\": \"628111222333\",\n  \"email\": \"andi@sususegar.com\",\n  \"address\": \"Jl. Raya No.1\",\n  \"is_active\": true\n}"
+            },
+            "description": "company_id comes from the token. Owner / Mitra."
+          }
+        },
+        {
+          "name": "Supplier - Update",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/supplier.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "supplier.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supplier_id\": \"supplier001\",\n  \"supplier_name\": \"PT Susu Segar\"\n}"
+            }
+          }
+        },
+        {
+          "name": "Supplier - Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/supply/supplier.php?supplier_id=supplier001",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "supplier.php"
+              ],
+              "query": [
+                {
+                  "key": "supplier_id",
+                  "value": "supplier001"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Order - List",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/supply/order.php?page=1&limit=10",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "order.php"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "10"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Order - Detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/supply/order.php?supply_order_id=so_6abc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "order.php"
+              ],
+              "query": [
+                {
+                  "key": "supply_order_id",
+                  "value": "so_6abc"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Order - Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/order.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "order.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"from_company_id\": \"{{company_id}}\",\n  \"to_company_id\": \"company_pusat\",\n  \"total_amount\": 0,\n  \"notes\": \"\",\n  \"items\": [\n    {\n      \"ingredient_id\": \"ingredients001\",\n      \"qty\": 10,\n      \"unit_price\": 0\n    }\n  ]\n}"
+            },
+            "description": "total_amount and unit_price are required but overwritten by the server with catalog prices."
+          }
+        },
+        {
+          "name": "Order - Update Status",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/order.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "order.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supply_order_id\": \"so_6abc\",\n  \"status\": \"shipped\",\n  \"shipping_cost\": 50000,\n  \"shipping_awb\": \"JNE001\",\n  \"shipping\": \"JNE\",\n  \"reason\": \"\"\n}"
+            },
+            "description": "pending>approved|rejected, approved>processing|cancelled, processing>shipped|cancelled, shipped>completed. reason is required for rejected/cancelled. 409 invalid_transition / status_changed."
+          }
+        },
+        {
+          "name": "Payment Upload Ticket (proof)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/payment_upload.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "payment_upload.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"content_type\": \"image/jpeg\",\n  \"size\": 183204\n}"
+            },
+            "description": "Owner only. Returns upload_url (presigned PUT, send the same Content-Type) and proof_key. Upload the file straight to the bucket, then send proof_key to Payment."
+          }
+        },
+        {
+          "name": "Payment - Record",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/payment.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "payment.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supply_order_id\": \"so_6abc\",\n  \"amount\": 100000,\n  \"paid_on\": \"2026-12-20\",\n  \"method\": \"transfer\",\n  \"proof_key\": \"\"\n}"
+            },
+            "description": "Owner only. Mitra orders that are completed. 409 over_payment / proof_used."
+          }
+        },
+        {
+          "name": "Stock - Get",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/supply/stock.php?company_id={{company_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "stock.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Stock - Count",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/supply/stock.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "supply",
+                "stock.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"items\": [\n    {\n      \"ingredient_id\": \"ingredients001\",\n      \"qty\": 5\n    }\n  ]\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Setoran",
+      "item": [
+        {
+          "name": "Day - Get",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/setoran/day.php?company_id={{company_id}}&date=2026-12-20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "setoran",
+                "day.php"
+              ],
+              "query": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}"
+                },
+                {
+                  "key": "date",
+                  "value": "2026-12-20"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Day - Finish / Reopen",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/setoran/day.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "setoran",
+                "day.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"date\": \"2026-12-20\",\n  \"action\": \"finish\"\n}"
+            },
+            "description": "action: finish | reopen."
+          }
+        },
+        {
+          "name": "Cash Difference Reason",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/setoran/cash.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "setoran",
+                "cash.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"date\": \"2026-12-20\",\n  \"point_id\": \"abang1\",\n  \"reason\": \"Uang kembalian kurang\"\n}"
+            }
+          }
+        },
+        {
+          "name": "QRIS - Typed Total",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/setoran/qris.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "setoran",
+                "qris.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"date\": \"2026-12-20\",\n  \"typed_total\": 250000\n}"
+            }
+          }
+        },
+        {
+          "name": "QRIS - Mark Sale",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/setoran/qris.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "setoran",
+                "qris.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"transaction_id\": \"trx001\",\n  \"status\": \"received\"\n}"
+            },
+            "description": "status: received | problem | open."
+          }
+        },
+        {
+          "name": "Settlement File",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/setoran/settlement.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "setoran",
+                "settlement.php"
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "company_id",
+                  "value": "{{company_id}}",
+                  "type": "text"
+                },
+                {
+                  "key": "date",
+                  "value": "2026-12-20",
+                  "type": "text"
+                },
+                {
+                  "key": "kind",
+                  "value": "qris",
+                  "type": "text",
+                  "description": "qris | edc"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "description": "CSV (comma or semicolon) or .xlsx with a nominal column and optionally a time column."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Finance",
+      "item": [
+        {
+          "name": "Report",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/finance/report.php?start_date=2026-12-01&end_date=2026-12-20",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "report.php"
+              ],
+              "query": [
+                {
+                  "key": "start_date",
+                  "value": "2026-12-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2026-12-20"
+                }
+              ]
+            },
+            "description": "Owner: own outlets + pusat column. Mitra: own outlet. Max 365 days."
+          }
+        },
+        {
+          "name": "Expense - List",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/finance/expense.php?start_date=2026-12-01&end_date=2026-12-31",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "expense.php"
+              ],
+              "query": [
+                {
+                  "key": "start_date",
+                  "value": "2026-12-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2026-12-31"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Expense - Create",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/finance/expense.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "expense.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"category\": \"Sewa\",\n  \"amount\": 1500000,\n  \"expense_date\": \"2026-12-01\",\n  \"note\": \"\",\n  \"repeat_monthly\": false\n}"
+            }
+          }
+        },
+        {
+          "name": "Expense - Update",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/finance/expense.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "expense.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expense_id\": \"exp001\",\n  \"category\": \"Sewa\",\n  \"amount\": 1500000,\n  \"expense_date\": \"2026-12-01\",\n  \"note\": \"\",\n  \"scope\": \"this\"\n}"
+            },
+            "description": "scope: this | forward."
+          }
+        },
+        {
+          "name": "Expense - Delete",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/finance/expense.php?expense_id=exp001&scope=this",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "expense.php"
+              ],
+              "query": [
+                {
+                  "key": "expense_id",
+                  "value": "exp001"
+                },
+                {
+                  "key": "scope",
+                  "value": "this",
+                  "description": "this | forward"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Royalty Rule - Save",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/finance/royalty.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "royalty.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"type\": \"pct\",\n  \"percent\": 5,\n  \"fixed\": 0,\n  \"effective_from\": \"2027-01-01\"\n}"
+            },
+            "description": "Owner only. Rules are a history: effective_from (first of month, optional, default next month) never changes earlier months. 409 period_locked when a payment already exists from that month on."
+          }
+        },
+        {
+          "name": "Royalty Payment - Record",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/finance/royalty_payment.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "royalty_payment.php"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company_id\": \"{{company_id}}\",\n  \"month\": \"2026-12\",\n  \"amount\": 500000,\n  \"paid_on\": \"2026-12-20\",\n  \"method\": \"transfer\"\n}"
+            },
+            "description": "Owner only. 409 over_payment / no_rule."
+          }
+        },
+        {
+          "name": "Royalty Payment - Void",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/finance/royalty_payment.php?payment_id=rpay001",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "royalty_payment.php"
+              ],
+              "query": [
+                {
+                  "key": "payment_id",
+                  "value": "rpay001"
+                }
+              ]
+            },
+            "description": "Voids (keeps the row with voided_at/voided_by)."
+          }
+        },
+        {
+          "name": "Klop - Connect",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/finance/klop.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "klop.php"
+              ]
+            },
+            "description": "Owner only. Answers 503 until a Klop auth flow exists."
+          }
+        },
+        {
+          "name": "Klop - Disconnect",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/finance/klop.php",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "finance",
+                "klop.php"
+              ]
+            },
+            "description": "Owner only."
           }
         }
       ]
