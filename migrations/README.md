@@ -14,6 +14,13 @@ Indeks untuk query panas dicek langsung di skema produksi (2026-12-20, read-only
 | `movira_core` | `001_log_request.sql`, `013_session_revocation.sql`, `010_company_code.sql`, `012_mitra_pending_outlet.sql`, `020_audit_log_movira.sql` |
 | `raki` | `002`–`009`, `010_pos_offline_sync.sql`, `011`, `014_auth_throttle.sql`, `015_audit_and_quarantine.sql`, `016_audit_log_and_idempotency.sql`, dan yang lebih baru |
 
+**`025_cron_run.sql`** (klaim sekali-kirim untuk cron pesan, A3-025): jalankan sebelum deploy. Tanpa tabel, skrip cron mengirim pada setiap panggilan seperti dulu.
+**`026_royalty_history.sql`** (riwayat aturan royalti dan void pembayaran, A3-030): jalankan **sebelum** deploy; kode baru membaca `effective_from` dan `voided_at`, jadi tanpa migrasi endpoint royalti dan laporan keuangan error. Baris aturan lama otomatis berlaku sejak 2000-01-01, jadi angka bulan lalu tidak berubah. Tidak idempoten, jalankan sekali.
+
+**`024_notification_read.sql`** (status baca notifikasi per user, A3-024): jalankan sebelum deploy `notification/feed.php`. Tanpa tabel, feed memakai `is_read` bersama seperti dulu.
+
+**`023_wa_outbox.sql`** (antrean WhatsApp, A2-038): jalankan sebelum deploy, lalu pasang cron `scripts/wa_outbox.php` tiap menit. Tanpa tabel, kode mengirim WhatsApp seperti dulu.
+
 **`021_transaction_refund_item.sql`** (refund per item, setelah 019) juga harus dijalankan sebelum deploy: query cup, bonus, dan stok membaca tabelnya.
 
 **`019_transaction_void_refund.sql` harus dijalankan sebelum deploy kode void/refund**: query laporan memakai kolom `transaction.status`, jadi kode baru tanpa migrasi ini error. Kode lama tetap jalan setelah migrasi.

@@ -6,7 +6,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 
 $root = dirname(__DIR__);
 $docs = (string)file_get_contents($root . '/docs/API_DOCUMENTATION.md');
-$skip = '#^(core|connection|scripts|deploy|vendor|migrations|docs|storage|maintenance|\.github)/|/tests?/|^(config|general|log|router)\.php$#';
+$skip = '#^(core|connection|scripts|deploy|vendor|migrations|docs|storage|maintenance|\.github)/|/tests?/|^(config|general|log|router)\.php$|account_rules\.php$#';
 
 $missing = [];
 $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));

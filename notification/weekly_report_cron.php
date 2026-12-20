@@ -6,6 +6,7 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../log.php';
 require_once __DIR__ . '/email.php';
+require_once __DIR__ . '/cron_lib.php';
 require_once __DIR__ . '/../dashboard/weekly_report_data.php';
 require_once __DIR__ . '/weekly_report_email.php';
 
@@ -141,10 +142,21 @@ foreach ($targets as $user) {
         echo '[' . $now->format('Y-m-d H:i:s') . '] ' . $email . ' is Pusat: report covers all outlets' . PHP_EOL;
     }
 
+    // Once per owner per reported week (A3-025): this script has no day or hour guard, so a repeated call must not email again.
+    if (!cronClaim($conn, $schema, 'weekly_report_email', (string)$user['user_id'], $startDate)) {
+        if ($isCli) {
+            echo '[' . $now->format('Y-m-d H:i:s') . '] ' . $email . ': already sent for ' . $startDate . PHP_EOL;
+        }
+        $results[] = ['email' => $email, 'company_id' => $companyId, 'success' => true, 'skipped' => 'already_sent', 'error' => null];
+        continue;
+    }
+
     $result = sendWeeklyReportEmail($conn, $schema, $email, $recipientName, $reportCompany, $startDate, $endDate);
 
     if ($result['success']) {
         $anySuccess = true;
+    } else {
+        cronRelease($conn, $schema, 'weekly_report_email', (string)$user['user_id'], $startDate);
     }
 
     if ($isCli) {

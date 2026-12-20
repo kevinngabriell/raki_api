@@ -8,6 +8,7 @@ require_once(__DIR__ . '/../config.php');
 require_once(__DIR__ . '/../log.php');
 require_once(__DIR__ . '/notification.php');
 require_once(__DIR__ . '/email.php');
+require_once(__DIR__ . '/cron_lib.php');
 
 // Recaps sales created by users with the "Outlet" role, once a day at 18:00 WIB.
 // Outlet-created transactions no longer trigger a notification per-transaction
@@ -231,6 +232,17 @@ foreach ($targets as $target) {
     $lines[] = "Terima kasih dan semangat selalu! ☕😊";
 
     $text     = implode("\n", $lines);
+
+    // Once per outlet per day (A3-025); ?debug=1 outside production skips the claim.
+    $claimed = ($isDebug ?? false) || cronClaim($conn, $schema, 'outlet_daily_recap', (string)$companyId, $today);
+    if (!$claimed) {
+        if ($isCli) {
+            echo "[" . $now->format('Y-m-d H:i:s') . "] SKIP [{$companyId}]: already sent today\n";
+        }
+        $results[] = ['company_id' => $companyId, 'skipped' => true, 'reason' => 'Already sent today'];
+        continue;
+    }
+
     $waResult = sendWhatsAppText(waChatId($picContact), $text);
     $success  = $waResult['success'] ?? false;
 
@@ -268,6 +280,8 @@ foreach ($targets as $target) {
 
     if ($success) {
         $anySuccess = true;
+    } elseif (!($isDebug ?? false)) {
+        cronRelease($conn, $schema, 'outlet_daily_recap', (string)$companyId, $today);
     }
 
     if ($isCli) {

@@ -364,3 +364,50 @@ function accountMaskPhoneTail(string $phone): string {
     return '••••••' . substr($digits, -3);
 }
 
+
+// ---------------------------------------------------------------------------
+// Username references (A3-032)
+// ---------------------------------------------------------------------------
+
+/**
+ * Every raki-schema column that stores an app_user.username of a person who works in the app (abang, outlet, owner).
+ * A rename moves them all, so history stays attached to the account. Deliberately left alone: log_request and audit_log (the log
+ * records who they saw at that moment), and voucher_usage.user_id (that is the member who used the voucher, not an account username).
+ * Add a column here when a new feature stores a username.
+ */
+const ACCOUNT_USERNAME_COLUMNS = [
+    ['transaction', 'created_by'], ['transaction', 'created_for'], ['transaction', 'updated_by'], ['transaction', 'voided_by'],
+    ['transaction_refund', 'created_by'], ['transaction_audit', 'actor'], ['work_session', 'user_id'],
+    ['bonus_payout', 'username'], ['bonus_payout', 'paid_by'],
+    ['user_notification_settings', 'username'], ['app_notification_read', 'username'],
+    ['app_notification', 'user_id'], ['app_notification', 'created_by'],
+    ['supply_payment', 'recorded_by'], ['finance_royalty_payment', 'recorded_by'], ['finance_royalty_payment', 'voided_by'],
+    ['finance_royalty_rule', 'updated_by'], ['finance_expense', 'created_by'], ['finance_recurring', 'created_by'],
+    ['setoran_cash', 'updated_by'], ['setoran_qris_flag', 'updated_by'], ['pos_sync_rejected', 'username'],
+    ['sales_target', 'updated_by'], ['wa_recap_setting', 'updated_by'],
+];
+
+/**
+ * Moves every stored reference from $old to $new. Call inside the transaction that renames the account.
+ * A table or column this database does not have yet (a migration not applied) is skipped instead of failing the rename.
+ * Returns the number of rows moved per "table.column", for the audit log.
+ */
+function accountRenameReferences(mysqli $conn, string $schema, string $old, string $new): array {
+    $stmt = $conn->prepare('SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = ?');
+    $stmt->bind_param('s', $schema);
+    $stmt->execute();
+    $present = [];
+    foreach ($stmt->get_result() as $r) $present[strtolower($r['table_name']) . '.' . strtolower($r['column_name'])] = true;
+    $stmt->close();
+
+    $moved = [];
+    foreach (ACCOUNT_USERNAME_COLUMNS as [$table, $col]) {
+        if (!isset($present["$table.$col"])) continue;
+        $stmt = $conn->prepare("UPDATE {$schema}.`$table` SET `$col` = ? WHERE `$col` = ?");
+        $stmt->bind_param('ss', $new, $old);
+        $stmt->execute();
+        if ($stmt->affected_rows > 0) $moved["$table.$col"] = $stmt->affected_rows;
+        $stmt->close();
+    }
+    return $moved;
+}

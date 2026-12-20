@@ -33,7 +33,7 @@ function getAllCompany($conn){
     } else {
         $stmt->close();
         logApiError($conn, [
-            'error_level'   => 'error',
+            'error_level'   => 'warning',
             'http_status'   => 404,
             'endpoint'      => '/dashboard/company.php',
             'method'        => 'GET',

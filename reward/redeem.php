@@ -98,7 +98,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
     try {
         $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) AS balance
              FROM {$schema}.member_point_ledger
-             WHERE user_id = ? AND company_id = ?");
+             WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
         $stmt->bind_param('ss', $user_id, $company_id);
         $stmt->execute();
         $balance = (int)$stmt->get_result()->fetch_assoc()['balance'];
@@ -248,16 +248,16 @@ function updateRedemption($conn, $schema, $input, $actor_username, $company_id) 
         $values[] = $now;
     }
 
-    // Points and stock go back when the reward is turned down, or when a request nobody answered runs out. An approved reward that
-    // expires keeps the points spent (a policy question, see KEPUTUSAN_CODE_REVIEW.md A2-031).
-    $refunds = $status === 'rejected' || ($status === 'expired' && $redemption['status'] === 'pending');
+    // Points and stock go back whenever the reward is not handed over: turned down, never answered, or approved but never collected (A2-031).
+    $refunds = in_array($status, ['rejected', 'expired'], true);
     if ($refunds) {
         $ledger_id    = 'ledger' . bin2hex(random_bytes(8));
         $refund_pts   = (int)$redemption['points_used'];
         $user_id      = $redemption['user_id'];
         $ledger_type  = 'adjustment';
         $ref_type     = 'redemption';
-        $refund_notes = $status === 'rejected' ? 'Refund: rejected redemption' : 'Refund: redemption expired before approval';
+        $refund_notes = $status === 'rejected' ? 'Refund: rejected redemption'
+            : ($redemption['status'] === 'pending' ? 'Refund: redemption expired before approval' : 'Refund: approved redemption expired unclaimed');
 
         $stmt = $conn->prepare("INSERT INTO {$schema}.member_point_ledger
                     (ledger_id, user_id, company_id, type, points, reference_type, reference_id, notes, created_by, created_at)

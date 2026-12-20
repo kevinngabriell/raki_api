@@ -10,6 +10,7 @@ require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
+require_once '../account/account_rules.php';
 
 /** The abang row in $companyId, or a 404. */
 function abangFind(mysqli $conn, string $companyId, string $username): array {
@@ -140,16 +141,15 @@ try {
         $stmt->execute();
         $stmt->close();
 
-        // Sales, sessions and payouts are keyed by username: move them with the account.
+        // Everything keyed by username moves with the account (A3-032); the list is ACCOUNT_USERNAME_COLUMNS.
+        $moved = [];
         if ($newUsername !== null) {
-            foreach ([['transaction', 'created_by'], ['transaction', 'created_for'], ['work_session', 'user_id'], ['bonus_payout', 'username']] as [$table, $col]) {
-                $stmt = $conn->prepare("UPDATE {$schema}.$table SET $col = ? WHERE $col = ?");
-                $stmt->bind_param('ss', $newUsername, $username);
-                $stmt->execute();
-                $stmt->close();
-            }
+            $moved = accountRenameReferences($conn, $schema, $username, $newUsername);
         }
         $conn->commit();
+        if ($newUsername !== null) {
+            auditLog($conn, $decoded, 'abang.rename', 'app_user', $abang['user_id'], ['username' => $username], ['username' => $newUsername, 'moved' => $moved]);
+        }
     } catch (Throwable $e) {
         $conn->rollback();
         throw $e;

@@ -251,18 +251,23 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
             . "Cash akhir: Rp " . number_format($cash_end, 0, ',', '.') . "\n"
             . "Selisih kas: " . ($cash_variance < 0 ? '-' : ($cash_variance > 0 ? '+' : '')) . "Rp " . number_format(abs($cash_variance), 0, ',', '.');
 
-        // Sent after the answer: WAHA can take up to 10 s, and the driver should not wait for it. Under php-fpm the response is
-        // flushed first (fastcgi_finish_request); under the built-in server it is simply the last thing the script does (A2-050).
-        register_shutdown_function(static function () use ($chatId, $text): void {
-            if (function_exists('fastcgi_finish_request')) {
-                fastcgi_finish_request();
-            }
-            try {
-                sendWhatsAppText($chatId, $text);
-            } catch (Throwable $e) {
-                error_log('Rekap sesi WhatsApp gagal (sesi tetap tertutup): ' . $e->getMessage());
-            }
-        });
+        // A2-038: the recap goes to the WhatsApp outbox (scripts/wa_outbox.php retries it if WAHA is down). It is also tried right after the answer so
+        // it still arrives at once. Without the outbox table (migration 023) it is sent after the answer only, as before (A2-050).
+        require_once __DIR__ . '/../core/WaOutbox.php';
+        if (waOutboxEnqueue($conn, $schema, $chatId, $text, 'session_end', (string)$company_id, 'session_end:' . $session_id)) {
+            waOutboxSendAfterResponse($conn, $schema);
+        } else {
+            register_shutdown_function(static function () use ($chatId, $text): void {
+                if (function_exists('fastcgi_finish_request')) {
+                    fastcgi_finish_request();
+                }
+                try {
+                    sendWhatsAppText($chatId, $text);
+                } catch (Throwable $e) {
+                    error_log('Rekap sesi WhatsApp gagal (sesi tetap tertutup): ' . $e->getMessage());
+                }
+            });
+        }
     }
 
     jsonResponse(200, 'Session closed successfully', [

@@ -109,20 +109,661 @@ function offlineServerUnitPrice($conn, string $schema, array $it, bool $hasPacka
     return $row ? (float)$row['server_price'] : null;
 }
 
+// GPS of the driver (§6): optional, sent together or not at all. Only the native app sends it. Returns [lat, lng] as floats or nulls.
+function txnParseGps($latitude, $longitude): array {
+    if (($latitude === null) !== ($longitude === null)) {
+        txnRespond(422, 'latitude dan longitude harus dikirim bersamaan');
+    }
+    if ($latitude !== null && (!is_numeric($latitude) || abs((float)$latitude) > 90)) {
+        txnRespond(422, 'Invalid latitude');
+    }
+    if ($longitude !== null && (!is_numeric($longitude) || abs((float)$longitude) > 180)) {
+        txnRespond(422, 'Invalid longitude');
+    }
+    $latitude = $latitude === null ? null : (float)$latitude;
+    $longitude = $longitude === null ? null : (float)$longitude;
+    return [$latitude, $longitude];
+}
+
+// A2-006: the sale date is never taken on trust from the client.
+//  - offline sale: the device time, already checked by the caller (not in the future, not older than OFFLINE_SYNC_MAX_AGE_HOURS);
+//  - staff: always today (Jakarta). Backdating would let an expired voucher be used and move revenue between days;
+//  - Owner/Mitra: a real date, not in the future, at most TXN_BACKDATE_MAX_DAYS back (an edit may keep its original date).
+function txnResolveSaleDate(array $input, ?string $occurred_at, object $actor, ?array $edit): string {
+    $todayJakarta = getCurrentDateTimeJakarta();
+    if ($occurred_at !== null) {
+        $transaction_date = $occurred_at;
+    } elseif (!accessIsManager($actor)) {
+        $transaction_date = $todayJakarta;
+    } else {
+        $rawDate = $input['transaction_date'] ?? null;
+        if ($rawDate === null || trim((string)$rawDate) === '') {
+            $transaction_date = $todayJakarta;
+        } else {
+            $transaction_date = normalizeDateTimeOrNull($rawDate);
+            if ($transaction_date === null) {
+                try {
+                    $transaction_date = (new DateTimeImmutable(trim((string)$rawDate), new DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
+                } catch (Exception $e) {
+                    txnRespond(422, 'transaction_date tidak valid');
+                }
+            }
+            $keepsOwnDate = $edit && substr($transaction_date, 0, 10) === substr((string)$edit['transaction_date'], 0, 10);
+            if (!$keepsOwnDate) {
+                $day   = substr($transaction_date, 0, 10);
+                $today = substr($todayJakarta, 0, 10);
+                if ($day > $today) {
+                    txnRespond(422, 'transaction_date tidak boleh di masa depan');
+                }
+                if ($day < date('Y-m-d', strtotime($today . ' -' . TXN_BACKDATE_MAX_DAYS . ' days'))) {
+                    txnRespond(422, 'transaction_date terlalu lama (maksimal ' . TXN_BACKDATE_MAX_DAYS . ' hari ke belakang)');
+                }
+            }
+        }
+    }
+    return $transaction_date;
+}
+
+// Payment rows of a sale: every payment needs a method from the allowed list and a positive whole amount. Returns [rows, total paid].
+function txnPreparePayments(array $payments): array {
+    $allowed_methods = ['cash', 'qris', 'edc_flazz']; // kalau nanti ada transfer, qris_midtrans tinggal tambahin
+    $prepared_payments = [];
+    $total_paid = 0;
+
+    foreach ($payments as $idx => $p) {
+        if (!is_array($p) || !isset($p['payment_method']) || !isset($p['amount']) || !is_string($p['payment_method'])) {
+            txnRespond(422, "Invalid payment at index $idx. Require payment_method and amount.");
+        }
+
+        $method = $p['payment_method'];
+        $amount = txnWholeNumber($p['amount'], 1, TXN_MAX_AMOUNT) ?? 0;
+
+        if (!in_array($method, $allowed_methods, true)) {
+            txnRespond(422, "Invalid payment_method at index $idx.");
+        }
+
+        if ($amount <= 0) {
+            txnRespond(422, "Invalid payment amount at index $idx.");
+        }
+
+        // Optional EDC receipt number ("No. Referensi"). Only kept for edc_flazz; ignored on other methods.
+        $reference_no = null;
+        // reference_no: the EDC approval code only. QRIS gets no reference by design: field sales are entered in a batch after the round, so no RRN is available at entry time (A2-028).
+        if ($method === 'edc_flazz' && isset($p['reference_no']) && is_scalar($p['reference_no']) && trim((string)$p['reference_no']) !== '') {
+            $reference_no = trim((string)$p['reference_no']);
+            if (mb_strlen($reference_no) > 50) {
+                txnRespond(422, "reference_no at index $idx must be at most 50 characters.");
+            }
+        }
+
+        $total_paid += $amount;
+        $prepared_payments[] = [
+            'payment_method' => $method,
+            'amount' => $amount,
+            'reference_no' => $reference_no,
+        ];
+    }
+    return [$prepared_payments, $total_paid];
+}
+
+// Prices and checks every cart line against the server's menus/packages. Packages are expanded into their menus.
+// $offline = the sale comes from the offline queue (server price wins, hours/channel are not re-checked).
+// Returns [total before discounts, prepared detail rows, promo-engine lines, total cups].
+function txnPriceCart(mysqli $conn, string $schema, array $items, bool $offline, bool $trust_client_price, ?string $sale_channel_for_check): array {
+    $total_amount = 0;
+    $prepared_items = [];
+    $promo_lines = []; // the cart as the promo engine sees it, see apply_promo below
+
+    foreach ($items as $idx => $it) {
+        if (!is_array($it)) {
+            txnRespond(422, "Invalid item at index $idx.");
+        }
+        $has_menu    = isset($it['menu_id']);
+        $has_package = isset($it['package_id']);
+        if (($has_menu && !is_string($it['menu_id'])) || ($has_package && !is_string($it['package_id']))) {
+            txnRespond(422, "Invalid item at index $idx. menu_id / package_id must be a string.");
+        }
+
+        if (!$has_menu && !$has_package) {
+            txnRespond(422, "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.");
+        }
+
+        if (!isset($it['quantity']) || !isset($it['unit_price'])) {
+            txnRespond(422, "Invalid item at index $idx. Require quantity and unit_price.");
+        }
+
+        $quantity   = txnWholeNumber($it['quantity'], 1, TXN_MAX_QTY) ?? 0;
+        $unit_price = txnWholeNumber($it['unit_price'], 0, TXN_MAX_AMOUNT);
+
+        if ($quantity <= 0 || $unit_price === null) {
+            txnRespond(422, "Invalid item values at index $idx.");
+        }
+
+        // The price is always the server's menu/package price, never the device's (A2-003).
+        //  - offline sale (docs §4.3): the server price silently replaces the device price, which is only kept as the sale's
+        //    record in the difference (sync_diff_amount). A menu switched off after the sale is still priced;
+        //  - online sale: the device price must equal the server price, otherwise 409 with the current price so the POS can refresh;
+        //  - Owner/Mitra bundle and edits are manager actions that set their own price.
+        if ($offline) {
+            $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package, false);
+            if ($server_price === null) {
+                txnRespond(422, $has_package
+                    ? "Paket tidak ditemukan: {$it['package_id']}"
+                    : "Menu tidak ditemukan: {$it['menu_id']}");
+            }
+            $unit_price = $server_price;
+        } elseif (!$trust_client_price) {
+            $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package);
+            if ($server_price === null) {
+                txnRespond(422, $has_package
+                    ? "Paket tidak aktif atau tidak ditemukan: {$it['package_id']}"
+                    : "Menu tidak aktif atau tidak ditemukan: {$it['menu_id']}");
+            }
+            if ((int)round($server_price) !== (int)round($unit_price)) {
+                txnRespond(409, 'Harga berubah. Muat ulang menu lalu coba lagi.', [
+                    'reason'       => 'price_changed',
+                    'menu_id'      => $has_package ? null : (string)$it['menu_id'],
+                    'package_id'   => $has_package ? (string)$it['package_id'] : null,
+                    'server_price' => (int)round($server_price),
+                    'client_price' => (int)round($unit_price),
+                ]);
+            }
+            $unit_price = $server_price;
+        }
+        $unit_price = (int)round($unit_price);
+
+        // Online sale of a menu/package that is off, outside its hours or not for this channel is refused on the server too (A2-030).
+        if (!$offline && !$trust_client_price) {
+            $problem = sellableProblem($conn, $schema, $it, $sale_channel_for_check, new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')));
+            if ($problem !== null) {
+                txnRespond(409, $problem, ['reason' => 'not_sellable']);
+            }
+        }
+
+        $subtotal = $quantity * $unit_price;
+        $total_amount += $subtotal;
+
+        $promo_lines[] = [
+            'index'      => $idx,
+            'menu_id'    => $has_package ? null : (string)$it['menu_id'],
+            'package_id' => $has_package ? (string)$it['package_id'] : null,
+            'quantity'   => $quantity,
+            'unit_price' => $unit_price,
+        ];
+
+        // Optional per-item modifiers (Outlet role sugar/ice customization). Only meaningful
+        // for individually-sold menu items, not packages — see docs/pos-sugar-ice-level-outlet.md.
+        $sugar_level = isset($it['sugar_level']) && $it['sugar_level'] !== '' ? (string)$it['sugar_level'] : null;
+        $ice_level   = isset($it['ice_level']) && $it['ice_level'] !== '' ? (string)$it['ice_level'] : null;
+
+        if ($has_package) {
+            // Expand package → individual menus
+            $stmtPkg = $conn->prepare("SELECT pm.menu_id, m.price FROM {$schema}.package_menu pm
+                 JOIN {$schema}.menu m ON m.menu_id = pm.menu_id
+                 WHERE pm.package_id = ? AND m.is_active = 1");
+            $stmtPkg->bind_param('s', $it['package_id']);
+            $stmtPkg->execute();
+            $pkg_menus = $stmtPkg->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmtPkg->close();
+
+            if (!$pkg_menus) {
+                txnRespond(404, "package_id '{$it['package_id']}' not found or has no active menus");
+            }
+
+            // The package price is spread over its component menus in proportion to their own prices, so "menu terlaris" and revenue
+            // per menu are not skewed towards the cheap or the expensive component (A2-042). Remainder rupiah go to the first row.
+            $pkg_shares = moneySplitProportional($subtotal, array_column($pkg_menus, 'price'));
+
+            foreach ($pkg_menus as $i => $pm) {
+                $prepared_items[] = [
+                    'menu_id'    => $pm['menu_id'],
+                    'quantity'   => $quantity,
+                    'subtotal'   => $pkg_shares[$i],
+                    'package_id' => $it['package_id'],
+                    'sugar_level' => null,
+                    'ice_level'   => null,
+                    'cart_index'  => $idx,
+                    'discount_amount' => 0,
+                ];
+            }
+        } else {
+            $prepared_items[] = [
+                'menu_id'    => $it['menu_id'],
+                'quantity'   => $quantity,
+                'subtotal'   => $subtotal,
+                'package_id' => null,
+                'sugar_level' => $sugar_level,
+                'ice_level'   => $ice_level,
+                'cart_index'  => $idx,
+                'discount_amount' => 0,
+            ];
+        }
+    }
+
+    // Compute total_item server-side (each menu in a package counts individually)
+    $total_items = 0;
+    foreach ($prepared_items as $pi) {
+        $total_items += $pi['quantity'];
+    }
+    return [$total_amount, $prepared_items, $promo_lines, $total_items];
+}
+
+// Promo, then voucher (stacks with the promo), then the bundle's manual discount, all recomputed from the server's rules. Discounted
+// sales are stored net: every detail subtotal and the total are after discount. $prepared_items are updated with each line's share.
+function txnApplyDiscounts(mysqli $conn, string $schema, array $input, string $company_id, ?string $role, ?string $username, bool $offline,
+                           array $promo_lines, array $prepared_items, $total_amount, int $manual_discount): array {
+    // --- Promo (opt-in) ---
+    // Only requests that send apply_promo are discounted, so POS builds that don't know about
+    // promos keep the exact behaviour above. The discount is always recomputed here from the saved
+    // rules (never taken from the client) by the same engine POST /promo/check.php previews with,
+    // and payments must then add up to the discounted total. Discounted sales are stored net:
+    // transaction.total_amount and every detail subtotal are after discount.
+    // Offline sync (docs §4.3, §4.3 promo): the server always works out the promo itself, so a device that
+    // leaves apply_promo off cannot lose it silently. Online sales keep the opt-in flag.
+    $apply_promo = $offline || filter_var($input['apply_promo'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    $gross_amount = $total_amount;
+    $discount_amount = 0;
+    $promo_applied = null;
+    $promo_discount = 0;
+    $promo_result = null;
+
+    if ($apply_promo) {
+        $promo_result = promoEvaluateRequest(
+            $conn, $schema, (string)$company_id, promoResolveRoleName($conn, $role),
+            $input['transaction_date'] ?? null, $promo_lines,
+            ['channel' => in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null,
+             'allow_past' => $offline || promoIsManagerRole($role)]
+        );
+        $discount_amount = $promo_result['discount_amount'];
+        $promo_applied = $promo_result['applied'];
+        $promo_discount = $discount_amount;
+
+        if ($discount_amount > 0) {
+            $line_discounts = array_column($promo_result['lines'], 'discount_amount', 'index');
+            promoApplyLineDiscounts($prepared_items, $line_discounts);
+            $total_amount = $gross_amount - $discount_amount;
+        }
+    }
+
+    // --- Voucher (optional, stacks with the promo) ---
+    // Computed on the cart after the promo and validated again here; the use is recorded inside the
+    // DB transaction below. A bad code rejects the sale (the POS shows the reason).
+    $voucher_code = voucherNormalizeCode($input['voucher_code'] ?? '');
+    $voucher_applied = null;
+    $voucher_discount = 0;
+    $sale_channel = in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null;
+    if ($voucher_code !== '') {
+        voucherGuessGate($username ?? null);
+        $voucher_row = voucherFindByCode($conn, $schema, $voucher_code);
+        if (!$voucher_row) {
+            voucherGuessMiss($username ?? null);
+        }
+        $cart_after_promo = $promo_result['lines'] ?? voucherPlainCart($promo_lines);
+        $ve = $voucher_row
+            ? voucherEvaluate($conn, $schema, $voucher_row, (string)$company_id, $sale_channel, $cart_after_promo,
+                promoLoadMenuInfo($conn, $schema, array_column($promo_lines, 'menu_id')), promoSaleDate($input['transaction_date'] ?? null, promoTodayJakarta()))
+            : voucherRejected('not_found');
+        if (!$ve['valid']) {
+            txnRespond(422, $ve['message'], ['reason' => $ve['reason']]);
+        }
+        $voucher_discount = $ve['discount_amount'];
+        promoApplyLineDiscounts($prepared_items, $ve['line_discounts'] ?? []);
+        $discount_amount += $voucher_discount;
+        $total_amount = $gross_amount - $discount_amount;
+        $voucher_applied = ['voucher_id' => $ve['voucher_id'], 'voucher_name' => $ve['voucher_name'], 'code' => $ve['code'], 'discount_amount' => $voucher_discount];
+    }
+
+    // Bundle: manual discount spread over the lines in proportion to their value.
+    if ($manual_discount > 0) {
+        $manual_discount = min($manual_discount, (int)$gross_amount);
+        $shares = promoAllocate($manual_discount, array_map(fn($pi) => (int)$pi['subtotal'], $prepared_items));
+        foreach ($prepared_items as $i => &$pi) {
+            $pi['discount_amount'] += $shares[$i] ?? 0;
+            $pi['subtotal'] -= $shares[$i] ?? 0;
+        }
+        unset($pi);
+        $discount_amount += $manual_discount;
+        $total_amount = $gross_amount - $discount_amount;
+    }
+    return [
+        'prepared_items' => $prepared_items, 'total_amount' => $total_amount, 'gross_amount' => $gross_amount, 'discount_amount' => $discount_amount,
+        'apply_promo' => $apply_promo, 'promo_applied' => $promo_applied, 'promo_discount' => $promo_discount,
+        'voucher_applied' => $voucher_applied, 'voucher_code' => $voucher_code, 'voucher_discount' => $voucher_discount, 'sale_channel' => $sale_channel,
+    ];
+}
+
+// After the sale is committed: WhatsApp to the outlet's PIC (e-mail to the Owner if WhatsApp fails). Outlet and native sales are summarised
+// by the daily recap instead. Never throws: an error here must not turn a saved sale into a reported failure.
+function txnNotifySale(mysqli $conn, string $company_id, ?string $username, $total_amount, $total_cups, ?string $creatorRoleName, bool $isNativeClient): void {
+    $coreSchema = MOVIRA_CORE_SCHEMA;
+    try {
+        if ($creatorRoleName !== 'Outlet' && !$isNativeClient) {
+            // Fetch PIC contact from app_company
+            $sqlPhone = "SELECT pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?";
+            $stmtPhone = $conn->prepare($sqlPhone);
+
+            if ($stmtPhone) {
+                $stmtPhone->bind_param('s', $company_id);
+                if ($stmtPhone->execute()) {
+                    $resultPhone = $stmtPhone->get_result();
+                    if ($rowPhone = $resultPhone->fetch_assoc()) {
+                        $ownerPhone = preg_replace('/[^0-9]/', '', $rowPhone['pic_contact']); // sanitize
+                    }
+                }
+            }
+
+            if (!empty($ownerPhone)) {
+                $chatId = $ownerPhone . '@c.us';
+
+                // WhatsApp-friendly message
+                $text = "Halo! 👋\n\n"
+                    . "Berikut adalah rekap penjualan *Raki Coffee* hari ini oleh *{$username}*:\n\n"
+                    . "*Total Penjualan:* Rp " . number_format($total_amount, 0, ',', '.') . "\n"
+                    . "*Jumlah Cup:* " . $total_cups . " cup\n\n"
+                    . "Detail lengkap dapat dilihat melalui *Dashboard Raki*.\n"
+                    . "Terima kasih dan semangat selalu! ☕😊";
+
+                $waResult = sendWhatsAppText($chatId, $text);
+
+                if (!$waResult['success']) {
+                    error_log('Gagal kirim WhatsApp: ' . ($waResult['raw'] ?? ''));
+
+                    // Fallback: send email to business owner
+                    $sqlOwnerEmail = "SELECT u.email FROM {$coreSchema}.app_user u JOIN {$coreSchema}.app_role r ON r.app_role_id = u.app_role_id WHERE u.company_id = ? AND r.role_name = 'Owner' AND u.email IS NOT NULL AND u.email != '' LIMIT 1";
+                    $stmtOwnerEmail = $conn->prepare($sqlOwnerEmail);
+                    if ($stmtOwnerEmail) {
+                        $stmtOwnerEmail->bind_param('s', $company_id);
+                        if ($stmtOwnerEmail->execute()) {
+                            $ownerEmailResult = $stmtOwnerEmail->get_result();
+                            if ($ownerEmailRow = $ownerEmailResult->fetch_assoc()) {
+                                $ownerEmail   = $ownerEmailRow['email'];
+                                $emailSubject = 'Rekap Penjualan Raki Coffee - ' . date('d M Y');
+                                $emailBody    = "<p>Halo!</p>"
+                                    . "<p>Berikut adalah rekap penjualan <strong>Raki Coffee</strong> hari ini oleh <strong>" . htmlspecialchars((string)$username, ENT_QUOTES, 'UTF-8') . "</strong>:</p>"
+                                    . "<p><strong>Total Penjualan:</strong> Rp " . number_format($total_amount, 0, ',', '.') . "</p>"
+                                    . "<p><strong>Jumlah Cup:</strong> {$total_cups} cup</p>"
+                                    . "<p>Detail lengkap dapat dilihat melalui <strong>Dashboard Raki</strong>.</p>"
+                                    . "<p>Terima kasih dan semangat selalu!</p>";
+                                $emailFallback = sendEmail($ownerEmail, $emailSubject, $emailBody);
+                                if (!$emailFallback['success']) {
+                                    error_log('Gagal kirim email fallback: ' . ($emailFallback['error'] ?? ''));
+                                }
+                            }
+                        }
+                        $stmtOwnerEmail->close();
+                    }
+                }
+            }
+        }
+    } catch (Throwable $notifyError) {
+        error_log('Notifikasi transaksi gagal (transaksi tetap tersimpan): ' . $notifyError->getMessage());
+    }
+}
+
+// The writes of one sale, run inside the caller's DB transaction (the caller begins, commits and rolls back): header, queue number, session
+// link, offline/GPS facts, detail rows, payments, promo and voucher use, offline stock flag and stamp. Throws on any failure.
+// $edit = the existing row when this rebuilds a sale. Returns what the reply and the notification need.
+function txnPersistSale(mysqli $conn, string $schema, array $sale, ?array $edit): array {
+    ['apply_promo' => $apply_promo, 'client_transaction_id' => $client_transaction_id, 'company_id' => $company_id, 'created_for' => $created_for, 'creatorRoleName' => $creatorRoleName, 'discount_amount' => $discount_amount, 'extra_columns' => $extra_columns, 'latitude' => $latitude, 'longitude' => $longitude, 'member_user_id' => $member_user_id, 'notes' => $notes, 'occurred_at' => $occurred_at, 'prepared_items' => $prepared_items, 'prepared_payments' => $prepared_payments, 'promo_applied' => $promo_applied, 'promo_discount' => $promo_discount, 'sale_channel' => $sale_channel, 'sell_end' => $sell_end, 'sell_start' => $sell_start, 'source' => $source, 'sync_diff_amount' => $sync_diff_amount, 'total_amount' => $total_amount, 'total_items' => $total_items, 'transaction_date' => $transaction_date, 'username' => $username, 'voucher_applied' => $voucher_applied, 'voucher_code' => $voucher_code, 'voucher_discount' => $voucher_discount] = $sale;
+    // Generate IDs
+    $transaction_id = $edit ? $edit['transaction_id'] : 'trx' . bin2hex(random_bytes(8));
+    if ($edit) {
+        // An edit keeps the member the sale already had (the stamp is already in the ledger); only a sale without one can gain one.
+        $stmtOld = $conn->prepare("SELECT member_user_id FROM {$schema}.transaction WHERE transaction_id = ?");
+        $stmtOld->bind_param('s', $transaction_id);
+        $stmtOld->execute();
+        $oldMember = $stmtOld->get_result()->fetch_assoc()['member_user_id'] ?? null;
+        $stmtOld->close();
+        if ($oldMember !== null) {
+            $member_user_id = $oldMember;
+        }
+        foreach (['transaction_detail', 'transaction_payment', 'transaction_promo', 'voucher_usage', 'transaction'] as $table) {
+            $stmtClear = $conn->prepare("DELETE FROM {$schema}.$table WHERE transaction_id = ?");
+            $stmtClear->bind_param('s', $transaction_id);
+            $stmtClear->execute();
+            $stmtClear->close();
+        }
+    }
+
+    // No. Antrian: POS sales take the next number from the same per-company, per-day counter
+    // as /pos/queue-next.php, inside this DB transaction so a failed sale doesn't burn a number.
+    // The day is the real (DB) date, not transaction_date: the number goes on the ticket handed
+    // out now. Dashboard entries by other roles are left NULL.
+    // An offline sale (occurred_at set) is synced later and its customer already holds the device's own "O-001" label, so it takes
+    // no number here: a number issued at sync time would be unseen by that customer and would push the queue of those waiting (A2-045).
+    $queue_number = null;
+    if (!$edit && $occurred_at === null && in_array($creatorRoleName, QUEUE_NUMBER_ROLES, true)) {
+        $stmtQueue = $conn->prepare("INSERT INTO {$schema}.pos_queue_counter (company_id, queue_date, counter) VALUES (?, CURDATE(), LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE counter = LAST_INSERT_ID(counter + 1)");
+        if (!$stmtQueue) {
+            throw new Exception('Prepare queue number failed: ' . $conn->error);
+        }
+        $stmtQueue->bind_param('s', $company_id);
+        if (!$stmtQueue->execute()) {
+            throw new Exception('Execute queue number failed: ' . $stmtQueue->error);
+        }
+        $queueRes = $conn->query("SELECT LAST_INSERT_ID() AS queue_number");
+        $queue_number = (int)$queueRes->fetch_assoc()['queue_number'];
+    }
+
+    // Insert into `transaction` (header)
+    // Only a discounted sale touches the promo-era columns/tables, so ordinary sales run the
+    // original statements and don't depend on promo/promo_migration.sql having been applied.
+    if ($discount_amount > 0) {
+        $sqlHeader = "INSERT INTO {$schema}.transaction (transaction_id, company_id, transaction_date, total_amount, created_at, created_by, updated_at, updated_by, total_item, queue_number, discount_amount) VALUES (?, ?, ?, ?, NOW(), ?, NOW(), ?, ?, ?, ?)";
+    } else {
+        $sqlHeader = "INSERT INTO {$schema}.transaction (transaction_id, company_id, transaction_date, total_amount, created_at, created_by, updated_at, updated_by, total_item, queue_number) VALUES (?, ?, ?, ?, NOW(), ?, NOW(), ?, ?, ?)";
+    }
+    $stmtHeader = $conn->prepare($sqlHeader);
+
+    if (!$stmtHeader) {
+        throw new Exception('Prepare header failed: ' . $conn->error);
+    }
+
+    if ($discount_amount > 0) {
+        $stmtHeader->bind_param('sssissiii', $transaction_id, $company_id, $transaction_date, $total_amount, $username, $username, $total_items, $queue_number, $discount_amount);
+    } else {
+        $stmtHeader->bind_param('sssissii', $transaction_id, $company_id, $transaction_date, $total_amount, $username, $username, $total_items, $queue_number);
+    }
+    
+    if (!$stmtHeader->execute()) {
+        throw new Exception('Execute header failed: ' . $stmtHeader->error);
+    }
+
+    // Stok per sesi (Kasir Abang, §2.6): link a new sale to the driver's work session that was open
+    // at the sale time (transaction_date, which is occurred_at for offline sales). Bundles are not linked.
+    if (!$edit && $source !== 'bundle') {
+        $stmtSess = $conn->prepare("UPDATE {$schema}.transaction SET session_id = (SELECT ws.session_id FROM {$schema}.work_session ws WHERE ws.company_id = ? AND ws.user_id = ? AND ws.started_at <= ? AND (ws.ended_at IS NULL OR ws.ended_at >= ?) ORDER BY ws.started_at DESC LIMIT 1) WHERE transaction_id = ?");
+        if (!$stmtSess) {
+            throw new Exception('Prepare session link failed: ' . $conn->error);
+        }
+        $stmtSess->bind_param('sssss', $company_id, $username, $transaction_date, $transaction_date, $transaction_id);
+        if (!$stmtSess->execute()) {
+            throw new Exception('Execute session link failed: ' . $stmtSess->error);
+        }
+        $stmtSess->close();
+    }
+
+    // Jam penjualan (docs §2.2, §7): created_at is the time of day used by the apps and reports, so an offline
+    // sale takes its occurred_at here. The time it reached the server is kept in synced_at.
+    if (!$edit && $occurred_at !== null) {
+        $stmtAt = $conn->prepare("UPDATE {$schema}.transaction SET created_at = ? WHERE transaction_id = ?");
+        if (!$stmtAt) {
+            throw new Exception('Prepare sale time failed: ' . $conn->error);
+        }
+        $stmtAt->bind_param('ss', $occurred_at, $transaction_id);
+        if (!$stmtAt->execute()) {
+            throw new Exception('Execute sale time failed: ' . $stmtAt->error);
+        }
+        $stmtAt->close();
+    }
+
+    if ($edit) {
+        // Keep who and when it was originally recorded.
+        // client_transaction_id and the sync facts stay too: an edit rewrites the row, and without them a later retry of the
+        // same offline sale would not be recognised as a duplicate and would be saved twice (A2-011).
+        $stmtKeep = $conn->prepare("UPDATE {$schema}.transaction SET created_at = ?, created_by = ?, queue_number = ?, session_id = ?, latitude = ?, longitude = ?, source_type = ?, client_transaction_id = ?, synced_at = ?, sync_diff_amount = ?, stock_overrun = ? WHERE transaction_id = ?");
+        $keepOverrun = (int)($edit['stock_overrun'] ?? 0);
+        $keepDiff = isset($edit['sync_diff_amount']) ? (int)$edit['sync_diff_amount'] : null;
+        $stmtKeep->bind_param('ssisddsssiis', $edit['created_at'], $edit['created_by'], $edit['queue_number'], $edit['session_id'], $edit['latitude'], $edit['longitude'], $edit['source_type'], $edit['client_transaction_id'], $edit['synced_at'], $keepDiff, $keepOverrun, $transaction_id);
+        $stmtKeep->execute();
+        $stmtKeep->close();
+    }
+    if ($extra_columns) {
+        $stmtExtra = $conn->prepare("UPDATE {$schema}.transaction SET source = ?, created_for = ?, notes = ?, sell_start = ?, sell_end = ? WHERE transaction_id = ?");
+        $stmtExtra->bind_param('ssssss', $source, $created_for, $notes, $sell_start, $sell_end, $transaction_id);
+        $stmtExtra->execute();
+        $stmtExtra->close();
+    }
+    // Offline sync and GPS (§2.1, §2.2, §3b, §6). Written only when the request sent them, so other sales are unchanged.
+    if ($client_transaction_id !== null || $occurred_at !== null || $latitude !== null || $sync_diff_amount !== null) {
+        $synced_at = $occurred_at !== null ? getCurrentDateTimeJakarta() : null;
+        $stmtMeta = $conn->prepare("UPDATE {$schema}.transaction SET client_transaction_id = ?, synced_at = ?, sync_diff_amount = ?, latitude = ?, longitude = ? WHERE transaction_id = ?");
+        $stmtMeta->bind_param('ssidds', $client_transaction_id, $synced_at, $sync_diff_amount, $latitude, $longitude, $transaction_id);
+        if (!$stmtMeta->execute()) {
+            throw new Exception('Execute sync metadata failed: ' . $stmtMeta->error);
+        }
+        $stmtMeta->close();
+    }
+
+    // Insert details
+    // package_id + line_no (the cart index) let /pos/history.php fold a package's component
+    // rows back into the one "Paket" line the cashier sold.
+    if ($discount_amount > 0) {
+        $sqlDetail = "INSERT INTO {$schema}.transaction_detail (detail_id, transaction_id, menu_id, quantity, subtotal, discount_amount, sugar_level, ice_level, package_id, line_no, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+    } else {
+        $sqlDetail = "INSERT INTO {$schema}.transaction_detail (detail_id, transaction_id, menu_id, quantity, subtotal, sugar_level, ice_level, package_id, line_no, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
+    }
+    $stmtDetail = $conn->prepare($sqlDetail);
+
+    if (!$stmtDetail) {
+        throw new Exception('Prepare detail failed: ' . $conn->error);
+    }
+
+    $response_items = [];
+    foreach ($prepared_items as $pi) {
+        $detail_id = 'trd' . bin2hex(random_bytes(8));
+        $menu_id = $pi['menu_id'];
+        $qty = $pi['quantity'];
+        $subtotal = $pi['subtotal'];
+        $sugar_level = $pi['sugar_level'];
+        $ice_level = $pi['ice_level'];
+        $line_discount = $pi['discount_amount'];
+        $package_id = $pi['package_id'];
+        $line_no = (int)$pi['cart_index'];
+        if ($discount_amount > 0) {
+            $stmtDetail->bind_param('sssiiisssi', $detail_id, $transaction_id, $menu_id, $qty, $subtotal, $line_discount, $sugar_level, $ice_level, $package_id, $line_no);
+        } else {
+            $stmtDetail->bind_param('sssiisssi', $detail_id, $transaction_id, $menu_id, $qty, $subtotal, $sugar_level, $ice_level, $package_id, $line_no);
+        }
+
+        if (!$stmtDetail->execute()) {
+            throw new Exception('Execute detail failed: ' . $stmtDetail->error);
+        }
+
+        $response_items[] = [
+            'detail_id' => $detail_id,
+            'menu_id' => $menu_id,
+            'quantity' => $qty,
+            'subtotal' => $subtotal,
+            'sugar_level' => $sugar_level,
+            'ice_level' => $ice_level,
+        ];
+        if ($apply_promo) {
+            $response_items[count($response_items) - 1]['discount_amount'] = $line_discount;
+        }
+    }
+
+    // Insert payment breakdown ke transaction_payment_daily
+    $sqlPayment = "INSERT INTO {$schema}.transaction_payment (payment_id, transaction_id, payment_method, amount, company_id, reference_no, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())";
+    $stmtPayment = $conn->prepare($sqlPayment);
+
+    if (!$stmtPayment) {
+        throw new Exception('Prepare payment failed: ' . $conn->error);
+    }
+
+    foreach ($prepared_payments as $pay) {
+        $payment_id = 'pay' . bin2hex(random_bytes(8));
+        $method = $pay['payment_method'];
+        $amount = $pay['amount'];
+        $reference_no = $pay['reference_no'];
+
+        $stmtPayment->bind_param('sssiss', $payment_id, $transaction_id, $method, $amount, $company_id, $reference_no);
+        if (!$stmtPayment->execute()) {
+            throw new Exception('Execute payment failed: ' . $stmtPayment->error);
+        }
+    }
+
+    // Audit which promo discounted this sale (promo_name is a snapshot; see promo_migration.sql).
+    if ($promo_applied && $promo_discount > 0) {
+        $stmtPromo = $conn->prepare("INSERT INTO {$schema}.transaction_promo (transaction_promo_id, transaction_id, promo_id, promo_name, applications, discount_amount) VALUES (?, ?, ?, ?, ?, ?)");
+        $promo_row_id = 'trp' . bin2hex(random_bytes(8));
+        $promo_id = $promo_applied['promo_id'];
+        $promo_name = $promo_applied['promo_name'];
+        $promo_applications = $promo_applied['applications'];
+        $stmtPromo->bind_param('ssssii', $promo_row_id, $transaction_id, $promo_id, $promo_name, $promo_applications, $promo_discount);
+        if (!$stmtPromo->execute()) {
+            throw new Exception('Execute promo usage failed: ' . $stmtPromo->error);
+        }
+    }
+
+    if ($voucher_applied) {
+        voucherRecordUse($conn, $schema, $voucher_code, $transaction_id, (string)$username, (string)$company_id, $sale_channel, $voucher_discount);
+    }
+
+    // compute total cups (exclude certain menu IDs, e.g. non-cup items)
+    $total_cups = 0;
+    $excluded_menu_ids = BUSINESS_NON_CUP_MENU_IDS; // not counted as a cup
+
+    foreach ($prepared_items as $pi) {
+        if (!in_array($pi['menu_id'], $excluded_menu_ids, true)) {
+            $total_cups += $pi['quantity'];
+        }
+    }
+
+    // Stok offline (§2.6): an offline sale is saved even when it goes past the session's stock. It is flagged instead.
+    // Inside the DB transaction, so the flag and the sale are saved together.
+    $stock_overrun = false;
+    if (!$edit && $occurred_at !== null && $source !== 'bundle') {
+        $stock_overrun = offlineStockOverrun($conn, $schema, $transaction_id);
+        if ($stock_overrun) {
+            $stmtOverrun = $conn->prepare("UPDATE {$schema}.transaction SET stock_overrun = 1 WHERE transaction_id = ?");
+            $stmtOverrun->bind_param('s', $transaction_id);
+            if (!$stmtOverrun->execute()) {
+                throw new Exception('Execute stock overrun flag failed: ' . $stmtOverrun->error);
+            }
+            $stmtOverrun->close();
+        }
+        // A sale that arrives late (it happened BEFORE sales already saved) can push those over the stock. Look at the sales of the
+        // session that happened after this one and flag the ones that now go over, so the result does not depend on the order the
+        // device sent them in (A2-014).
+        $stmtLater = $conn->prepare("SELECT transaction_id FROM {$schema}.transaction WHERE session_id = (SELECT session_id FROM {$schema}.transaction WHERE transaction_id = ?) AND transaction_id <> ? AND stock_overrun = 0 AND synced_at IS NOT NULL AND (created_at > (SELECT created_at FROM {$schema}.transaction WHERE transaction_id = ?) OR (created_at = (SELECT created_at FROM {$schema}.transaction WHERE transaction_id = ?) AND transaction_id > ?)) LIMIT 100");
+        $stmtLater->bind_param('sssss', $transaction_id, $transaction_id, $transaction_id, $transaction_id, $transaction_id);
+        $stmtLater->execute();
+        $laterIds = array_column($stmtLater->get_result()->fetch_all(MYSQLI_NUM), 0);
+        $stmtLater->close();
+        foreach ($laterIds as $laterId) {
+            if (offlineStockOverrun($conn, $schema, $laterId)) {
+                $stmtFlag = $conn->prepare("UPDATE {$schema}.transaction SET stock_overrun = 1 WHERE transaction_id = ?");
+                $stmtFlag->bind_param('s', $laterId);
+                $stmtFlag->execute();
+                $stmtFlag->close();
+            }
+        }
+    }
+
+    // Stamp: one per paid sale, inside the same DB transaction so the sale and its stamp are saved together or not at all.
+    $stamp_given = false;
+    if ($member_user_id !== null) {
+        $stamp_given = stampAward($conn, $schema, $member_user_id, (string)$company_id, $transaction_id, (int)$total_amount, (string)$username);
+    }
+    return compact('member_user_id', 'queue_number', 'response_items', 'stamp_given', 'stock_overrun', 'total_cups', 'transaction_id');
+}
+
 // $edit = the existing transaction row when this is a PUT: the sale is rebuilt under the same id, time and kasir.
 function createTransaction($conn, $schema, $input, $username, $role = null, $token_company_id = null, ?array $edit = null){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     // Basic validation
     if (!$input || !isset($input['items']) || !is_array($input['items']) || count($input['items']) === 0) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'POST',
-            'error_message' => 'Invalid payload. Require non-empty items array.',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $token_company_id ?? null,
-        ]);
         txnRespond(422, 'Invalid payload. Require non-empty items array.');
     }
 
@@ -131,15 +772,6 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $company_id = $input['company_id'] ?? $token_company_id;
 
     if (!$company_id) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'POST',
-            'error_message' => 'company_id is required (not found in payload or token).',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $token_company_id ?? null,
-        ]);
         txnRespond(422, 'company_id is required (not found in payload or token).');
     }
 
@@ -244,56 +876,9 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         $input['transaction_date'] = $occurred_at;
     }
 
-    // GPS of the driver (§6): optional, sent together or not at all. Only the native app sends it.
-    $latitude = $input['latitude'] ?? null;
-    $longitude = $input['longitude'] ?? null;
-    if (($latitude === null) !== ($longitude === null)) {
-        txnRespond(422, 'latitude dan longitude harus dikirim bersamaan');
-    }
-    if ($latitude !== null && (!is_numeric($latitude) || abs((float)$latitude) > 90)) {
-        txnRespond(422, 'Invalid latitude');
-    }
-    if ($longitude !== null && (!is_numeric($longitude) || abs((float)$longitude) > 180)) {
-        txnRespond(422, 'Invalid longitude');
-    }
-    $latitude = $latitude === null ? null : (float)$latitude;
-    $longitude = $longitude === null ? null : (float)$longitude;
+    [$latitude, $longitude] = txnParseGps($input['latitude'] ?? null, $input['longitude'] ?? null);
 
-    // A2-006: the sale date is never taken on trust from the client.
-    //  - offline sale: the device time, already checked above (not in the future, not older than OFFLINE_SYNC_MAX_AGE_HOURS);
-    //  - staff: always today (Jakarta). Backdating would let an expired voucher be used and move revenue between days;
-    //  - Owner/Mitra: a real date, not in the future, at most TXN_BACKDATE_MAX_DAYS back (an edit may keep its original date).
-    $todayJakarta = getCurrentDateTimeJakarta();
-    if ($occurred_at !== null) {
-        $transaction_date = $occurred_at;
-    } elseif (!accessIsManager($actor)) {
-        $transaction_date = $todayJakarta;
-    } else {
-        $rawDate = $input['transaction_date'] ?? null;
-        if ($rawDate === null || trim((string)$rawDate) === '') {
-            $transaction_date = $todayJakarta;
-        } else {
-            $transaction_date = normalizeDateTimeOrNull($rawDate);
-            if ($transaction_date === null) {
-                try {
-                    $transaction_date = (new DateTimeImmutable(trim((string)$rawDate), new DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s');
-                } catch (Exception $e) {
-                    txnRespond(422, 'transaction_date tidak valid');
-                }
-            }
-            $keepsOwnDate = $edit && substr($transaction_date, 0, 10) === substr((string)$edit['transaction_date'], 0, 10);
-            if (!$keepsOwnDate) {
-                $day   = substr($transaction_date, 0, 10);
-                $today = substr($todayJakarta, 0, 10);
-                if ($day > $today) {
-                    txnRespond(422, 'transaction_date tidak boleh di masa depan');
-                }
-                if ($day < date('Y-m-d', strtotime($today . ' -' . TXN_BACKDATE_MAX_DAYS . ' days'))) {
-                    txnRespond(422, 'transaction_date terlalu lama (maksimal ' . TXN_BACKDATE_MAX_DAYS . ' hari ke belakang)');
-                }
-            }
-        }
-    }
+    $transaction_date = txnResolveSaleDate($input, $occurred_at, $actor, $edit);
     // Promo and voucher below judge the sale date from $input, so they must see this validated date.
     $input['transaction_date'] = $transaction_date;
 
@@ -302,243 +887,14 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     $sale_channel_for_check = sellableChannel($role, $input['channel'] ?? null);
     $trust_client_price = $source === 'bundle' || $edit !== null;
 
-    // Compute totals and validate each item
-    $total_amount = 0;
-    $prepared_items = [];
-    $promo_lines = []; // the cart as the promo engine sees it, see apply_promo below
+    [$total_amount, $prepared_items, $promo_lines, $total_items] = txnPriceCart(
+        $conn, $schema, $items, $occurred_at !== null, $trust_client_price, $sale_channel_for_check);
 
-    foreach ($items as $idx => $it) {
-        if (!is_array($it)) {
-            txnRespond(422, "Invalid item at index $idx.");
-        }
-        $has_menu    = isset($it['menu_id']);
-        $has_package = isset($it['package_id']);
-        if (($has_menu && !is_string($it['menu_id'])) || ($has_package && !is_string($it['package_id']))) {
-            txnRespond(422, "Invalid item at index $idx. menu_id / package_id must be a string.");
-        }
-
-        if (!$has_menu && !$has_package) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 422,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.",
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            txnRespond(422, "Invalid item at index $idx. Require menu_id or package_id, quantity, unit_price.");
-        }
-
-        if (!isset($it['quantity']) || !isset($it['unit_price'])) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 422,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => "Invalid item at index $idx. Require quantity and unit_price.",
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            txnRespond(422, "Invalid item at index $idx. Require quantity and unit_price.");
-        }
-
-        $quantity   = txnWholeNumber($it['quantity'], 1, TXN_MAX_QTY) ?? 0;
-        $unit_price = txnWholeNumber($it['unit_price'], 0, TXN_MAX_AMOUNT);
-
-        if ($quantity <= 0 || $unit_price === null) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 422,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => "Invalid item values at index $idx.",
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            txnRespond(422, "Invalid item values at index $idx.");
-        }
-
-        // The price is always the server's menu/package price, never the device's (A2-003).
-        //  - offline sale (docs §4.3): the server price silently replaces the device price, which is only kept as the sale's
-        //    record in the difference (sync_diff_amount). A menu switched off after the sale is still priced;
-        //  - online sale: the device price must equal the server price, otherwise 409 with the current price so the POS can refresh;
-        //  - Owner/Mitra bundle and edits are manager actions that set their own price.
-        if ($occurred_at !== null) {
-            $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package, false);
-            if ($server_price === null) {
-                txnRespond(422, $has_package
-                    ? "Paket tidak ditemukan: {$it['package_id']}"
-                    : "Menu tidak ditemukan: {$it['menu_id']}");
-            }
-            $unit_price = $server_price;
-        } elseif (!$trust_client_price) {
-            $server_price = offlineServerUnitPrice($conn, $schema, $it, $has_package);
-            if ($server_price === null) {
-                txnRespond(422, $has_package
-                    ? "Paket tidak aktif atau tidak ditemukan: {$it['package_id']}"
-                    : "Menu tidak aktif atau tidak ditemukan: {$it['menu_id']}");
-            }
-            if ((int)round($server_price) !== (int)round($unit_price)) {
-                txnRespond(409, 'Harga berubah. Muat ulang menu lalu coba lagi.', [
-                    'reason'       => 'price_changed',
-                    'menu_id'      => $has_package ? null : (string)$it['menu_id'],
-                    'package_id'   => $has_package ? (string)$it['package_id'] : null,
-                    'server_price' => (int)round($server_price),
-                    'client_price' => (int)round($unit_price),
-                ]);
-            }
-            $unit_price = $server_price;
-        }
-        $unit_price = (int)round($unit_price);
-
-        // Online sale of a menu/package that is off, outside its hours or not for this channel is refused on the server too (A2-030).
-        if ($occurred_at === null && !$trust_client_price) {
-            $problem = sellableProblem($conn, $schema, $it, $sale_channel_for_check, new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')));
-            if ($problem !== null) {
-                txnRespond(409, $problem, ['reason' => 'not_sellable']);
-            }
-        }
-
-        $subtotal = $quantity * $unit_price;
-        $total_amount += $subtotal;
-
-        $promo_lines[] = [
-            'index'      => $idx,
-            'menu_id'    => $has_package ? null : (string)$it['menu_id'],
-            'package_id' => $has_package ? (string)$it['package_id'] : null,
-            'quantity'   => $quantity,
-            'unit_price' => $unit_price,
-        ];
-
-        // Optional per-item modifiers (Outlet role sugar/ice customization). Only meaningful
-        // for individually-sold menu items, not packages — see docs/pos-sugar-ice-level-outlet.md.
-        $sugar_level = isset($it['sugar_level']) && $it['sugar_level'] !== '' ? (string)$it['sugar_level'] : null;
-        $ice_level   = isset($it['ice_level']) && $it['ice_level'] !== '' ? (string)$it['ice_level'] : null;
-
-        if ($has_package) {
-            // Expand package → individual menus
-            $stmtPkg = $conn->prepare("SELECT pm.menu_id, m.price FROM {$schema}.package_menu pm
-                 JOIN {$schema}.menu m ON m.menu_id = pm.menu_id
-                 WHERE pm.package_id = ? AND m.is_active = 1");
-            $stmtPkg->bind_param('s', $it['package_id']);
-            $stmtPkg->execute();
-            $pkg_menus = $stmtPkg->get_result()->fetch_all(MYSQLI_ASSOC);
-            $stmtPkg->close();
-
-            if (!$pkg_menus) {
-                txnRespond(404, "package_id '{$it['package_id']}' not found or has no active menus");
-            }
-
-            // The package price is spread over its component menus in proportion to their own prices, so "menu terlaris" and revenue
-            // per menu are not skewed towards the cheap or the expensive component (A2-042). Remainder rupiah go to the first row.
-            $pkg_shares = moneySplitProportional($subtotal, array_column($pkg_menus, 'price'));
-
-            foreach ($pkg_menus as $i => $pm) {
-                $prepared_items[] = [
-                    'menu_id'    => $pm['menu_id'],
-                    'quantity'   => $quantity,
-                    'subtotal'   => $pkg_shares[$i],
-                    'package_id' => $it['package_id'],
-                    'sugar_level' => null,
-                    'ice_level'   => null,
-                    'cart_index'  => $idx,
-                    'discount_amount' => 0,
-                ];
-            }
-        } else {
-            $prepared_items[] = [
-                'menu_id'    => $it['menu_id'],
-                'quantity'   => $quantity,
-                'subtotal'   => $subtotal,
-                'package_id' => null,
-                'sugar_level' => $sugar_level,
-                'ice_level'   => $ice_level,
-                'cart_index'  => $idx,
-                'discount_amount' => 0,
-            ];
-        }
-    }
-
-    // Compute total_item server-side (each menu in a package counts individually)
-    $total_items = 0;
-    foreach ($prepared_items as $pi) {
-        $total_items += $pi['quantity'];
-    }
-
-    // --- Promo (opt-in) ---
-    // Only requests that send apply_promo are discounted, so POS builds that don't know about
-    // promos keep the exact behaviour above. The discount is always recomputed here from the saved
-    // rules (never taken from the client) by the same engine POST /promo/check.php previews with,
-    // and payments must then add up to the discounted total. Discounted sales are stored net:
-    // transaction.total_amount and every detail subtotal are after discount.
-    // Offline sync (docs §4.3, §4.3 promo): the server always works out the promo itself, so a device that
-    // leaves apply_promo off cannot lose it silently. Online sales keep the opt-in flag.
-    $apply_promo = $occurred_at !== null || filter_var($input['apply_promo'] ?? false, FILTER_VALIDATE_BOOLEAN);
-    $gross_amount = $total_amount;
-    $discount_amount = 0;
-    $promo_applied = null;
-    $promo_discount = 0;
-    $promo_result = null;
-
-    if ($apply_promo) {
-        $promo_result = promoEvaluateRequest(
-            $conn, $schema, (string)$company_id, promoResolveRoleName($conn, $role),
-            $input['transaction_date'] ?? null, $promo_lines,
-            ['channel' => in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null,
-             'allow_past' => $occurred_at !== null || promoIsManagerRole($role)]
-        );
-        $discount_amount = $promo_result['discount_amount'];
-        $promo_applied = $promo_result['applied'];
-        $promo_discount = $discount_amount;
-
-        if ($discount_amount > 0) {
-            $line_discounts = array_column($promo_result['lines'], 'discount_amount', 'index');
-            promoApplyLineDiscounts($prepared_items, $line_discounts);
-            $total_amount = $gross_amount - $discount_amount;
-        }
-    }
-
-    // --- Voucher (optional, stacks with the promo) ---
-    // Computed on the cart after the promo and validated again here; the use is recorded inside the
-    // DB transaction below. A bad code rejects the sale (the POS shows the reason).
-    $voucher_code = voucherNormalizeCode($input['voucher_code'] ?? '');
-    $voucher_applied = null;
-    $voucher_discount = 0;
-    $sale_channel = in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null;
-    if ($voucher_code !== '') {
-        voucherGuessGate($username ?? null);
-        $voucher_row = voucherFindByCode($conn, $schema, $voucher_code);
-        if (!$voucher_row) {
-            voucherGuessMiss($username ?? null);
-        }
-        $cart_after_promo = $promo_result['lines'] ?? voucherPlainCart($promo_lines);
-        $ve = $voucher_row
-            ? voucherEvaluate($conn, $schema, $voucher_row, (string)$company_id, $sale_channel, $cart_after_promo,
-                promoLoadMenuInfo($conn, $schema, array_column($promo_lines, 'menu_id')), promoSaleDate($input['transaction_date'] ?? null, promoTodayJakarta()))
-            : voucherRejected('not_found');
-        if (!$ve['valid']) {
-            txnRespond(422, $ve['message'], ['reason' => $ve['reason']]);
-        }
-        $voucher_discount = $ve['discount_amount'];
-        promoApplyLineDiscounts($prepared_items, $ve['line_discounts'] ?? []);
-        $discount_amount += $voucher_discount;
-        $total_amount = $gross_amount - $discount_amount;
-        $voucher_applied = ['voucher_id' => $ve['voucher_id'], 'voucher_name' => $ve['voucher_name'], 'code' => $ve['code'], 'discount_amount' => $voucher_discount];
-    }
-
-    // Bundle: manual discount spread over the lines in proportion to their value.
-    if ($manual_discount > 0) {
-        $manual_discount = min($manual_discount, (int)$gross_amount);
-        $shares = promoAllocate($manual_discount, array_map(fn($pi) => (int)$pi['subtotal'], $prepared_items));
-        foreach ($prepared_items as $i => &$pi) {
-            $pi['discount_amount'] += $shares[$i] ?? 0;
-            $pi['subtotal'] -= $shares[$i] ?? 0;
-        }
-        unset($pi);
-        $discount_amount += $manual_discount;
-        $total_amount = $gross_amount - $discount_amount;
-    }
+    $disc = txnApplyDiscounts($conn, $schema, $input, (string)$company_id, $role, $username, $occurred_at !== null,
+        $promo_lines, $prepared_items, $total_amount, $manual_discount);
+    [$prepared_items, $total_amount, $gross_amount, $discount_amount] = [$disc['prepared_items'], $disc['total_amount'], $disc['gross_amount'], $disc['discount_amount']];
+    [$apply_promo, $promo_applied, $promo_discount] = [$disc['apply_promo'], $disc['promo_applied'], $disc['promo_discount']];
+    [$voucher_applied, $voucher_code, $voucher_discount, $sale_channel] = [$disc['voucher_applied'], $disc['voucher_code'], $disc['voucher_discount'], $disc['sale_channel']];
 
     // Sanity: discounts can never make a saved line negative (A2-008).
     foreach ($prepared_items as $pi) {
@@ -564,70 +920,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         $payments = [];
     }
 
-    $allowed_methods = ['cash', 'qris', 'edc_flazz']; // kalau nanti ada transfer, qris_midtrans tinggal tambahin
-    $prepared_payments = [];
-    $total_paid = 0;
-
-    foreach ($payments as $idx => $p) {
-        if (!is_array($p) || !isset($p['payment_method']) || !isset($p['amount']) || !is_string($p['payment_method'])) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 422,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => "Invalid payment at index $idx. Require payment_method and amount.",
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            txnRespond(422, "Invalid payment at index $idx. Require payment_method and amount.");
-        }
-
-        $method = $p['payment_method'];
-        $amount = txnWholeNumber($p['amount'], 1, TXN_MAX_AMOUNT) ?? 0;
-
-        if (!in_array($method, $allowed_methods, true)) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 422,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => "Invalid payment_method at index $idx.",
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            txnRespond(422, "Invalid payment_method at index $idx.");
-        }
-
-        if ($amount <= 0) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 422,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => "Invalid payment amount at index $idx.",
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            txnRespond(422, "Invalid payment amount at index $idx.");
-        }
-
-        // Optional EDC receipt number ("No. Referensi"). Only kept for edc_flazz; ignored on other methods.
-        $reference_no = null;
-        // reference_no: the EDC approval code only. QRIS gets no reference by design: field sales are entered in a batch after the round, so no RRN is available at entry time (A2-028).
-        if ($method === 'edc_flazz' && isset($p['reference_no']) && is_scalar($p['reference_no']) && trim((string)$p['reference_no']) !== '') {
-            $reference_no = trim((string)$p['reference_no']);
-            if (mb_strlen($reference_no) > 50) {
-                txnRespond(422, "reference_no at index $idx must be at most 50 characters.");
-            }
-        }
-
-        $total_paid += $amount;
-        $prepared_payments[] = [
-            'payment_method' => $method,
-            'amount' => $amount,
-            'reference_no' => $reference_no,
-        ];
-    }
+    [$prepared_payments, $total_paid] = txnPreparePayments($payments);
 
     // Offline sync (§3b): the server's total is the truth. A sync whose device total differs is saved and the
     // difference is kept in sync_diff_amount (promo or voucher changed since the snapshot). Online sales still must match.
@@ -638,15 +931,6 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
 
     // pastikan total payment = total transaksi
     if ($total_paid !== (int)$total_amount && $occurred_at === null) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'POST',
-            'error_message' => "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
-            'user_identifier' => $username ?? null,
-            'company_id'      => $token_company_id ?? null,
-        ]);
         // With apply_promo, tell the POS what the server expects so it can refresh its numbers.
         txnRespond(422, "Total payment (sum of all payment_method entries) must equal total_amount. total_paid=$total_paid, total_amount=$total_amount",
             ($apply_promo || $voucher_applied) ? ['gross_amount' => $gross_amount, 'discount_amount' => $discount_amount, 'total_amount' => $total_amount, 'promo' => $promo_applied, 'voucher' => $voucher_applied] : []);
@@ -659,300 +943,23 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     // They are summarised by the daily recap (notification/wa_recap_cron.php) instead. Web sales keep the per-sale message.
     $isNativeClient = ($input['client_platform'] ?? null) === 'native';
 
+    // Stamp (A2-031): the native app sends the member_id of the scanned card. An unknown member refuses an online sale (the cashier
+    // sees it at once); an offline sale is already made, so it is saved without the stamp instead of being lost.
+    $member_user_id = null;
+    if (isset($input['member_user_id']) && $input['member_user_id'] !== '') {
+        $member_user_id = stampResolveMember($conn, $coreSchema, $input['member_user_id'], (string)$company_id);
+        if ($member_user_id === null && $occurred_at === null) {
+            txnRespond(422, 'Member tidak ditemukan di outlet ini', ['reason' => 'member_not_found']);
+        }
+    }
+
     // Start transaction
     $conn->begin_transaction();
 
     try {
-        // Generate IDs
-        $transaction_id = $edit ? $edit['transaction_id'] : 'trx' . bin2hex(random_bytes(8));
-        if ($edit) {
-            foreach (['transaction_detail', 'transaction_payment', 'transaction_promo', 'voucher_usage', 'transaction'] as $table) {
-                $stmtClear = $conn->prepare("DELETE FROM {$schema}.$table WHERE transaction_id = ?");
-                $stmtClear->bind_param('s', $transaction_id);
-                $stmtClear->execute();
-                $stmtClear->close();
-            }
-        }
-
-        // No. Antrian: POS sales take the next number from the same per-company, per-day counter
-        // as /pos/queue-next.php, inside this DB transaction so a failed sale doesn't burn a number.
-        // The day is the real (DB) date, not transaction_date: the number goes on the ticket handed
-        // out now. Dashboard entries by other roles are left NULL.
-        // An offline sale (occurred_at set) is synced later and its customer already holds the device's own "O-001" label, so it takes
-        // no number here: a number issued at sync time would be unseen by that customer and would push the queue of those waiting (A2-045).
-        $queue_number = null;
-        if (!$edit && $occurred_at === null && in_array($creatorRoleName, QUEUE_NUMBER_ROLES, true)) {
-            $stmtQueue = $conn->prepare("INSERT INTO {$schema}.pos_queue_counter (company_id, queue_date, counter) VALUES (?, CURDATE(), LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE counter = LAST_INSERT_ID(counter + 1)");
-            if (!$stmtQueue) {
-                throw new Exception('Prepare queue number failed: ' . $conn->error);
-            }
-            $stmtQueue->bind_param('s', $company_id);
-            if (!$stmtQueue->execute()) {
-                throw new Exception('Execute queue number failed: ' . $stmtQueue->error);
-            }
-            $queueRes = $conn->query("SELECT LAST_INSERT_ID() AS queue_number");
-            $queue_number = (int)$queueRes->fetch_assoc()['queue_number'];
-        }
-
-        // Insert into `transaction` (header)
-        // Only a discounted sale touches the promo-era columns/tables, so ordinary sales run the
-        // original statements and don't depend on promo/promo_migration.sql having been applied.
-        if ($discount_amount > 0) {
-            $sqlHeader = "INSERT INTO {$schema}.transaction (transaction_id, company_id, transaction_date, total_amount, created_at, created_by, updated_at, updated_by, total_item, queue_number, discount_amount) VALUES (?, ?, ?, ?, NOW(), ?, NOW(), ?, ?, ?, ?)";
-        } else {
-            $sqlHeader = "INSERT INTO {$schema}.transaction (transaction_id, company_id, transaction_date, total_amount, created_at, created_by, updated_at, updated_by, total_item, queue_number) VALUES (?, ?, ?, ?, NOW(), ?, NOW(), ?, ?, ?)";
-        }
-        $stmtHeader = $conn->prepare($sqlHeader);
-
-        if (!$stmtHeader) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => 'Prepare header failed: ' . $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            throw new Exception('Prepare header failed: ' . $conn->error);
-        }
-
-        if ($discount_amount > 0) {
-            $stmtHeader->bind_param('sssissiii', $transaction_id, $company_id, $transaction_date, $total_amount, $username, $username, $total_items, $queue_number, $discount_amount);
-        } else {
-            $stmtHeader->bind_param('sssissii', $transaction_id, $company_id, $transaction_date, $total_amount, $username, $username, $total_items, $queue_number);
-        }
-        
-        if (!$stmtHeader->execute()) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => 'Execute header failed: ' . $stmtHeader->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            throw new Exception('Execute header failed: ' . $stmtHeader->error);
-        }
-
-        // Stok per sesi (Kasir Abang, §2.6): link a new sale to the driver's work session that was open
-        // at the sale time (transaction_date, which is occurred_at for offline sales). Bundles are not linked.
-        if (!$edit && $source !== 'bundle') {
-            $stmtSess = $conn->prepare("UPDATE {$schema}.transaction SET session_id = (SELECT ws.session_id FROM {$schema}.work_session ws WHERE ws.company_id = ? AND ws.user_id = ? AND ws.started_at <= ? AND (ws.ended_at IS NULL OR ws.ended_at >= ?) ORDER BY ws.started_at DESC LIMIT 1) WHERE transaction_id = ?");
-            if (!$stmtSess) {
-                throw new Exception('Prepare session link failed: ' . $conn->error);
-            }
-            $stmtSess->bind_param('sssss', $company_id, $username, $transaction_date, $transaction_date, $transaction_id);
-            if (!$stmtSess->execute()) {
-                throw new Exception('Execute session link failed: ' . $stmtSess->error);
-            }
-            $stmtSess->close();
-        }
-
-        // Jam penjualan (docs §2.2, §7): created_at is the time of day used by the apps and reports, so an offline
-        // sale takes its occurred_at here. The time it reached the server is kept in synced_at.
-        if (!$edit && $occurred_at !== null) {
-            $stmtAt = $conn->prepare("UPDATE {$schema}.transaction SET created_at = ? WHERE transaction_id = ?");
-            if (!$stmtAt) {
-                throw new Exception('Prepare sale time failed: ' . $conn->error);
-            }
-            $stmtAt->bind_param('ss', $occurred_at, $transaction_id);
-            if (!$stmtAt->execute()) {
-                throw new Exception('Execute sale time failed: ' . $stmtAt->error);
-            }
-            $stmtAt->close();
-        }
-
-        if ($edit) {
-            // Keep who and when it was originally recorded.
-            // client_transaction_id and the sync facts stay too: an edit rewrites the row, and without them a later retry of the
-            // same offline sale would not be recognised as a duplicate and would be saved twice (A2-011).
-            $stmtKeep = $conn->prepare("UPDATE {$schema}.transaction SET created_at = ?, created_by = ?, queue_number = ?, session_id = ?, latitude = ?, longitude = ?, source_type = ?, client_transaction_id = ?, synced_at = ?, sync_diff_amount = ?, stock_overrun = ? WHERE transaction_id = ?");
-            $keepOverrun = (int)($edit['stock_overrun'] ?? 0);
-            $keepDiff = isset($edit['sync_diff_amount']) ? (int)$edit['sync_diff_amount'] : null;
-            $stmtKeep->bind_param('ssisddsssiis', $edit['created_at'], $edit['created_by'], $edit['queue_number'], $edit['session_id'], $edit['latitude'], $edit['longitude'], $edit['source_type'], $edit['client_transaction_id'], $edit['synced_at'], $keepDiff, $keepOverrun, $transaction_id);
-            $stmtKeep->execute();
-            $stmtKeep->close();
-        }
-        if ($extra_columns) {
-            $stmtExtra = $conn->prepare("UPDATE {$schema}.transaction SET source = ?, created_for = ?, notes = ?, sell_start = ?, sell_end = ? WHERE transaction_id = ?");
-            $stmtExtra->bind_param('ssssss', $source, $created_for, $notes, $sell_start, $sell_end, $transaction_id);
-            $stmtExtra->execute();
-            $stmtExtra->close();
-        }
-        // Offline sync and GPS (§2.1, §2.2, §3b, §6). Written only when the request sent them, so other sales are unchanged.
-        if ($client_transaction_id !== null || $occurred_at !== null || $latitude !== null || $sync_diff_amount !== null) {
-            $synced_at = $occurred_at !== null ? getCurrentDateTimeJakarta() : null;
-            $stmtMeta = $conn->prepare("UPDATE {$schema}.transaction SET client_transaction_id = ?, synced_at = ?, sync_diff_amount = ?, latitude = ?, longitude = ? WHERE transaction_id = ?");
-            $stmtMeta->bind_param('ssidds', $client_transaction_id, $synced_at, $sync_diff_amount, $latitude, $longitude, $transaction_id);
-            if (!$stmtMeta->execute()) {
-                throw new Exception('Execute sync metadata failed: ' . $stmtMeta->error);
-            }
-            $stmtMeta->close();
-        }
-
-        // Insert details
-        // package_id + line_no (the cart index) let /pos/history.php fold a package's component
-        // rows back into the one "Paket" line the cashier sold.
-        if ($discount_amount > 0) {
-            $sqlDetail = "INSERT INTO {$schema}.transaction_detail (detail_id, transaction_id, menu_id, quantity, subtotal, discount_amount, sugar_level, ice_level, package_id, line_no, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
-        } else {
-            $sqlDetail = "INSERT INTO {$schema}.transaction_detail (detail_id, transaction_id, menu_id, quantity, subtotal, sugar_level, ice_level, package_id, line_no, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
-        }
-        $stmtDetail = $conn->prepare($sqlDetail);
-
-        if (!$stmtDetail) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => 'Prepare detail failed: ' . $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            throw new Exception('Prepare detail failed: ' . $conn->error);
-        }
-
-        $response_items = [];
-        foreach ($prepared_items as $pi) {
-            $detail_id = 'trd' . bin2hex(random_bytes(8));
-            $menu_id = $pi['menu_id'];
-            $qty = $pi['quantity'];
-            $subtotal = $pi['subtotal'];
-            $sugar_level = $pi['sugar_level'];
-            $ice_level = $pi['ice_level'];
-            $line_discount = $pi['discount_amount'];
-            $package_id = $pi['package_id'];
-            $line_no = (int)$pi['cart_index'];
-            if ($discount_amount > 0) {
-                $stmtDetail->bind_param('sssiiisssi', $detail_id, $transaction_id, $menu_id, $qty, $subtotal, $line_discount, $sugar_level, $ice_level, $package_id, $line_no);
-            } else {
-                $stmtDetail->bind_param('sssiisssi', $detail_id, $transaction_id, $menu_id, $qty, $subtotal, $sugar_level, $ice_level, $package_id, $line_no);
-            }
-
-            if (!$stmtDetail->execute()) {
-                logApiError($conn, [
-                    'error_level'   => 'error',
-                    'http_status'   => 500,
-                    'endpoint'      => '/transaction/index.php',
-                    'method'        => 'POST',
-                    'error_message' => 'Execute detail failed: ' . $stmtDetail->error,
-                    'user_identifier' => $username ?? null,
-                    'company_id'      => $token_company_id ?? null,
-                ]);
-                throw new Exception('Execute detail failed: ' . $stmtDetail->error);
-            }
-
-            $response_items[] = [
-                'detail_id' => $detail_id,
-                'menu_id' => $menu_id,
-                'quantity' => $qty,
-                'subtotal' => $subtotal,
-                'sugar_level' => $sugar_level,
-                'ice_level' => $ice_level,
-            ];
-            if ($apply_promo) {
-                $response_items[count($response_items) - 1]['discount_amount'] = $line_discount;
-            }
-        }
-
-        // Insert payment breakdown ke transaction_payment_daily
-        $sqlPayment = "INSERT INTO {$schema}.transaction_payment (payment_id, transaction_id, payment_method, amount, company_id, reference_no, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())";
-        $stmtPayment = $conn->prepare($sqlPayment);
-
-        if (!$stmtPayment) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'POST',
-                'error_message' => 'Prepare payment failed: ' . $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $token_company_id ?? null,
-            ]);
-            throw new Exception('Prepare payment failed: ' . $conn->error);
-        }
-
-        foreach ($prepared_payments as $pay) {
-            $payment_id = 'pay' . bin2hex(random_bytes(8));
-            $method = $pay['payment_method'];
-            $amount = $pay['amount'];
-            $reference_no = $pay['reference_no'];
-
-            $stmtPayment->bind_param('sssiss', $payment_id, $transaction_id, $method, $amount, $company_id, $reference_no);
-            if (!$stmtPayment->execute()) {
-                logApiError($conn, [
-                    'error_level'   => 'error',
-                    'http_status'   => 500,
-                    'endpoint'      => '/transaction/index.php',
-                    'method'        => 'POST',
-                    'error_message' => 'Execute payment failed: ' . $stmtPayment->error,
-                    'user_identifier' => $username ?? null,
-                    'company_id'      => $token_company_id ?? null,
-                ]);
-                throw new Exception('Execute payment failed: ' . $stmtPayment->error);
-            }
-        }
-
-        // Audit which promo discounted this sale (promo_name is a snapshot; see promo_migration.sql).
-        if ($promo_applied && $promo_discount > 0) {
-            $stmtPromo = $conn->prepare("INSERT INTO {$schema}.transaction_promo (transaction_promo_id, transaction_id, promo_id, promo_name, applications, discount_amount) VALUES (?, ?, ?, ?, ?, ?)");
-            $promo_row_id = 'trp' . bin2hex(random_bytes(8));
-            $promo_id = $promo_applied['promo_id'];
-            $promo_name = $promo_applied['promo_name'];
-            $promo_applications = $promo_applied['applications'];
-            $stmtPromo->bind_param('ssssii', $promo_row_id, $transaction_id, $promo_id, $promo_name, $promo_applications, $promo_discount);
-            if (!$stmtPromo->execute()) {
-                throw new Exception('Execute promo usage failed: ' . $stmtPromo->error);
-            }
-        }
-
-        if ($voucher_applied) {
-            voucherRecordUse($conn, $schema, $voucher_code, $transaction_id, (string)$username, (string)$company_id, $sale_channel, $voucher_discount);
-        }
-
-        // compute total cups (exclude certain menu IDs, e.g. non-cup items)
-        $total_cups = 0;
-        $excluded_menu_ids = BUSINESS_NON_CUP_MENU_IDS; // not counted as a cup
-
-        foreach ($prepared_items as $pi) {
-            if (!in_array($pi['menu_id'], $excluded_menu_ids, true)) {
-                $total_cups += $pi['quantity'];
-            }
-        }
-
-        // Stok offline (§2.6): an offline sale is saved even when it goes past the session's stock. It is flagged instead.
-        // Inside the DB transaction, so the flag and the sale are saved together.
-        $stock_overrun = false;
-        if (!$edit && $occurred_at !== null && $source !== 'bundle') {
-            $stock_overrun = offlineStockOverrun($conn, $schema, $transaction_id);
-            if ($stock_overrun) {
-                $stmtOverrun = $conn->prepare("UPDATE {$schema}.transaction SET stock_overrun = 1 WHERE transaction_id = ?");
-                $stmtOverrun->bind_param('s', $transaction_id);
-                if (!$stmtOverrun->execute()) {
-                    throw new Exception('Execute stock overrun flag failed: ' . $stmtOverrun->error);
-                }
-                $stmtOverrun->close();
-            }
-            // A sale that arrives late (it happened BEFORE sales already saved) can push those over the stock. Look at the sales of the
-            // session that happened after this one and flag the ones that now go over, so the result does not depend on the order the
-            // device sent them in (A2-014).
-            $stmtLater = $conn->prepare("SELECT transaction_id FROM {$schema}.transaction WHERE session_id = (SELECT session_id FROM {$schema}.transaction WHERE transaction_id = ?) AND transaction_id <> ? AND stock_overrun = 0 AND synced_at IS NOT NULL AND (created_at > (SELECT created_at FROM {$schema}.transaction WHERE transaction_id = ?) OR (created_at = (SELECT created_at FROM {$schema}.transaction WHERE transaction_id = ?) AND transaction_id > ?)) LIMIT 100");
-            $stmtLater->bind_param('sssss', $transaction_id, $transaction_id, $transaction_id, $transaction_id, $transaction_id);
-            $stmtLater->execute();
-            $laterIds = array_column($stmtLater->get_result()->fetch_all(MYSQLI_NUM), 0);
-            $stmtLater->close();
-            foreach ($laterIds as $laterId) {
-                if (offlineStockOverrun($conn, $schema, $laterId)) {
-                    $stmtFlag = $conn->prepare("UPDATE {$schema}.transaction SET stock_overrun = 1 WHERE transaction_id = ?");
-                    $stmtFlag->bind_param('s', $laterId);
-                    $stmtFlag->execute();
-                    $stmtFlag->close();
-                }
-            }
-        }
+        ['member_user_id' => $member_user_id, 'queue_number' => $queue_number, 'response_items' => $response_items, 'stamp_given' => $stamp_given,
+         'stock_overrun' => $stock_overrun, 'total_cups' => $total_cups, 'transaction_id' => $transaction_id]
+            = txnPersistSale($conn, $schema, compact('apply_promo', 'client_transaction_id', 'company_id', 'created_for', 'creatorRoleName', 'discount_amount', 'extra_columns', 'latitude', 'longitude', 'member_user_id', 'notes', 'occurred_at', 'prepared_items', 'prepared_payments', 'promo_applied', 'promo_discount', 'sale_channel', 'sell_end', 'sell_start', 'source', 'sync_diff_amount', 'total_amount', 'total_items', 'transaction_date', 'username', 'voucher_applied', 'voucher_code', 'voucher_discount'), $edit);
 
         // Commit
         $conn->commit();
@@ -967,70 +974,7 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         // notifying on every transaction — see notification/outlet_daily_recap.php.
         // ($creatorRoleName is resolved before the DB transaction.)
 
-        // Notifications (WhatsApp + email fallback) must never turn an already-committed
-        // transaction into a reported failure, so any error here is swallowed and logged.
-        try {
-            if ($creatorRoleName !== 'Outlet' && !$isNativeClient) {
-                // Fetch PIC contact from app_company
-                $sqlPhone = "SELECT pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?";
-                $stmtPhone = $conn->prepare($sqlPhone);
-
-                if ($stmtPhone) {
-                    $stmtPhone->bind_param('s', $company_id);
-                    if ($stmtPhone->execute()) {
-                        $resultPhone = $stmtPhone->get_result();
-                        if ($rowPhone = $resultPhone->fetch_assoc()) {
-                            $ownerPhone = preg_replace('/[^0-9]/', '', $rowPhone['pic_contact']); // sanitize
-                        }
-                    }
-                }
-
-                if (!empty($ownerPhone)) {
-                    $chatId = $ownerPhone . '@c.us';
-
-                    // WhatsApp-friendly message
-                    $text = "Halo! 👋\n\n"
-                        . "Berikut adalah rekap penjualan *Raki Coffee* hari ini oleh *{$username}*:\n\n"
-                        . "*Total Penjualan:* Rp " . number_format($total_amount, 0, ',', '.') . "\n"
-                        . "*Jumlah Cup:* " . $total_cups . " cup\n\n"
-                        . "Detail lengkap dapat dilihat melalui *Dashboard Raki*.\n"
-                        . "Terima kasih dan semangat selalu! ☕😊";
-
-                    $waResult = sendWhatsAppText($chatId, $text);
-
-                    if (!$waResult['success']) {
-                        error_log('Gagal kirim WhatsApp: ' . ($waResult['raw'] ?? ''));
-
-                        // Fallback: send email to business owner
-                        $sqlOwnerEmail = "SELECT u.email FROM {$coreSchema}.app_user u JOIN {$coreSchema}.app_role r ON r.app_role_id = u.app_role_id WHERE u.company_id = ? AND r.role_name = 'Owner' AND u.email IS NOT NULL AND u.email != '' LIMIT 1";
-                        $stmtOwnerEmail = $conn->prepare($sqlOwnerEmail);
-                        if ($stmtOwnerEmail) {
-                            $stmtOwnerEmail->bind_param('s', $company_id);
-                            if ($stmtOwnerEmail->execute()) {
-                                $ownerEmailResult = $stmtOwnerEmail->get_result();
-                                if ($ownerEmailRow = $ownerEmailResult->fetch_assoc()) {
-                                    $ownerEmail   = $ownerEmailRow['email'];
-                                    $emailSubject = 'Rekap Penjualan Raki Coffee - ' . date('d M Y');
-                                    $emailBody    = "<p>Halo!</p>"
-                                        . "<p>Berikut adalah rekap penjualan <strong>Raki Coffee</strong> hari ini oleh <strong>" . htmlspecialchars((string)$username, ENT_QUOTES, 'UTF-8') . "</strong>:</p>"
-                                        . "<p><strong>Total Penjualan:</strong> Rp " . number_format($total_amount, 0, ',', '.') . "</p>"
-                                        . "<p><strong>Jumlah Cup:</strong> {$total_cups} cup</p>"
-                                        . "<p>Detail lengkap dapat dilihat melalui <strong>Dashboard Raki</strong>.</p>"
-                                        . "<p>Terima kasih dan semangat selalu!</p>";
-                                    $emailFallback = sendEmail($ownerEmail, $emailSubject, $emailBody);
-                                    if (!$emailFallback['success']) {
-                                        error_log('Gagal kirim email fallback: ' . ($emailFallback['error'] ?? ''));
-                                    }
-                                }
-                            }
-                            $stmtOwnerEmail->close();
-                        }
-                    }
-                }
-            }
-        } catch (Throwable $notifyError) {
-            error_log('Notifikasi transaksi gagal (transaksi tetap tersimpan): ' . $notifyError->getMessage());
-        }
+        txnNotifySale($conn, (string)$company_id, $username, $total_amount, $total_cups, $creatorRoleName, $isNativeClient);
 
         $response = [
             'transaction_id' => $transaction_id,
@@ -1050,6 +994,10 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
             $response['gross_amount'] = $gross_amount;
             $response['discount_amount'] = $discount_amount;
             $response['voucher'] = $voucher_applied;
+        }
+        if ($member_user_id !== null) {
+            $response['member_user_id'] = $member_user_id;
+            $response['stamp_given'] = $stamp_given;
         }
         $response['source'] = $source;
         if ($client_transaction_id !== null) {

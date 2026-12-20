@@ -358,7 +358,7 @@ function getAllPackages($conn, $schema, $params, $page = 1, $limit = 20, $showAl
 
     if (!$result || $result->num_rows === 0) {
         $stmt->close();
-        jsonResponse(404, 'No packages found');
+        jsonEmptyList('No packages found');
     }
 
     $packages = array_map('packageDecorate', $result->fetch_all(MYSQLI_ASSOC));

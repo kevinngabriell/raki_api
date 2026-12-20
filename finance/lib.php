@@ -50,6 +50,36 @@ function financeRoyalty(array $rule, int $omzet, string $start, string $end): in
     return (int)round($amount);
 }
 
+/**
+ * The rule in force on $date: the latest one whose effective_from is not after it, or null when none had started yet.
+ * $rules = rows of finance_royalty_rule (effective_from, type, percent, fixed), any order (A3-030).
+ */
+function financeRuleAt(array $rules, string $date): ?array {
+    $best = null;
+    foreach ($rules as $r) {
+        if ($r['effective_from'] <= $date && ($best === null || $r['effective_from'] > $best['effective_from'])) {
+            $best = $r;
+        }
+    }
+    return $best;
+}
+
+/**
+ * Royalti owed for [start, end] when the rule may change from month to month: every month is charged with the rule in force on
+ * its first day, so changing the rule never rewrites a past month. $omzetByMonth = ['2026-10' => net omzet, ...].
+ */
+function financeRoyaltyHistory(array $rules, array $omzetByMonth, string $start, string $end): int {
+    $total = 0;
+    foreach (financeMonthsBetween($start, $end) as $period) {
+        $rule = financeRuleAt($rules, $period . '-01');
+        if ($rule === null) continue;
+        $segStart = max($start, $period . '-01');
+        $segEnd = min($end, $period . '-' . financeDaysInMonth($period));
+        $total += financeRoyalty($rule, max(0, (int)($omzetByMonth[$period] ?? 0)), $segStart, $segEnd);
+    }
+    return $total;
+}
+
 // ---------------------------------------------------------------------------
 // DB
 // ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 <?php
 // Royalti payments of a Mitra to pusat (Owner only; partial payments allowed, over-payment refused).
 //   POST   { company_id, month: "YYYY-MM", amount, paid_on, method: tunai|transfer }
-//   DELETE ?payment_id        remove a wrong payment
+//   DELETE ?payment_id        void a wrong payment (kept with voided_at/voided_by, ignored by every sum)
 require_once '../connection/db.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
@@ -32,24 +32,8 @@ try {
             $method = (string)($in['method'] ?? '');
             if (!in_array($method, ['tunai', 'transfer'], true)) jsonResponse(422, 'method must be tunai or transfer');
 
-            // What the Mitra owes for that whole month.
-            $stmt = $conn->prepare("SELECT type, percent, fixed FROM {$schema}.finance_royalty_rule WHERE company_id = ?");
-            $stmt->bind_param('s', $companyId);
-            $stmt->execute();
-            $rule = $stmt->get_result()->fetch_assoc();
-            $stmt->close();
-            if (!$rule) jsonResponse(409, 'Atur aturan royalti outlet ini dulu', ['reason' => 'no_rule']);
-            $first = $month . '-01';
-            $last = $month . '-' . financeDaysInMonth($month);
-            $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) FROM {$schema}.transaction WHERE company_id = ? AND status = 'completed' AND transaction_date BETWEEN ? AND ?");
-            $stmt->bind_param('sss', $companyId, $first, $last);
-            $stmt->execute();
-            $omzetMonth = (int)$stmt->get_result()->fetch_row()[0];
-            $stmt->close();
-            $owed = financeRoyalty($rule, max(0, $omzetMonth - transactionRefundedTotal($conn, $schema, $companyId, $first, $last)), $first, $last);
-
-            // A named lock per outlet and month: "SUM(...) FOR UPDATE" locks nothing when there is no payment yet, so two first payments
-            // could both pass the check (A3-030).
+            // One named lock per outlet and month, taken BEFORE the amount owed is read: "SUM(...) FOR UPDATE" locks nothing when there is
+            // no payment yet, and an owed amount read earlier could be stale, so two payments could both pass the check (A3-030).
             $lockName = 'raki_royalty:' . substr(hash('sha256', $companyId . '|' . $month), 0, 40);
             $stmt = $conn->prepare('SELECT GET_LOCK(?, 5)');
             $stmt->bind_param('s', $lockName);
@@ -58,28 +42,48 @@ try {
             $stmt->close();
             if (!$gotLock) jsonResponse(409, 'Pembayaran lain untuk bulan ini sedang diproses, coba lagi');
 
-            $conn->begin_transaction();
             try {
-                $stmt = $conn->prepare("SELECT COALESCE(SUM(amount), 0) FROM {$schema}.finance_royalty_payment WHERE company_id = ? AND period = ? FOR UPDATE");
-                $stmt->bind_param('ss', $companyId, $month);
+                // What the Mitra owes for that whole month, with the rule in force that month.
+                $stmt = $conn->prepare("SELECT effective_from, type, percent, fixed FROM {$schema}.finance_royalty_rule WHERE company_id = ?");
+                $stmt->bind_param('s', $companyId);
                 $stmt->execute();
-                $paid = (int)$stmt->get_result()->fetch_row()[0];
+                $rules = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
                 $stmt->close();
-                if ($paid + $amount > $owed) {
+                $first = $month . '-01';
+                $last = $month . '-' . financeDaysInMonth($month);
+                if (!$rules) jsonResponse(409, 'Atur aturan royalti outlet ini dulu', ['reason' => 'no_rule']);
+                if (!financeRuleAt($rules, $first)) jsonResponse(409, 'Belum ada aturan royalti yang berlaku di bulan ini', ['reason' => 'no_rule']);
+                $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) FROM {$schema}.transaction WHERE company_id = ? AND status = 'completed' AND transaction_date BETWEEN ? AND ?");
+                $stmt->bind_param('sss', $companyId, $first, $last);
+                $stmt->execute();
+                $omzetMonth = (int)$stmt->get_result()->fetch_row()[0];
+                $stmt->close();
+                $net = max(0, $omzetMonth - transactionRefundedTotal($conn, $schema, $companyId, $first, $last));
+                $owed = financeRoyaltyHistory($rules, [$month => $net], $first, $last);
+
+                $conn->begin_transaction();
+                try {
+                    $stmt = $conn->prepare("SELECT COALESCE(SUM(amount), 0) FROM {$schema}.finance_royalty_payment WHERE company_id = ? AND period = ? AND voided_at IS NULL FOR UPDATE");
+                    $stmt->bind_param('ss', $companyId, $month);
+                    $stmt->execute();
+                    $paid = (int)$stmt->get_result()->fetch_row()[0];
+                    $stmt->close();
+                    if ($paid + $amount > $owed) {
+                        $conn->rollback();
+                        jsonResponse(409, 'Jumlah melebihi sisa royalti bulan ini (Rp ' . number_format(max(0, $owed - $paid), 0, ',', '.') . ')', ['reason' => 'over_payment', 'remaining' => max(0, $owed - $paid)]);
+                    }
+                    $id = 'rpay' . bin2hex(random_bytes(8));
+                    $by = $decoded->username;
+                    $stmt = $conn->prepare("INSERT INTO {$schema}.finance_royalty_payment (payment_id, company_id, period, amount, paid_on, method, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                    $stmt->bind_param('sssisss', $id, $companyId, $month, $amount, $paidOn, $method, $by);
+                    $stmt->execute();
+                    $stmt->close();
+                    $conn->commit();
+                    auditLog($conn, $decoded, 'royalty.payment', 'finance_royalty_payment', $id, null, ['company_id' => $companyId, 'period' => $month, 'amount' => $amount, 'method' => $method]);
+                } catch (Throwable $e) {
                     $conn->rollback();
-                    jsonResponse(409, 'Jumlah melebihi sisa royalti bulan ini (Rp ' . number_format(max(0, $owed - $paid), 0, ',', '.') . ')', ['reason' => 'over_payment', 'remaining' => max(0, $owed - $paid)]);
+                    throw $e;
                 }
-                $id = 'rpay' . bin2hex(random_bytes(8));
-                $by = $decoded->username;
-                $stmt = $conn->prepare("INSERT INTO {$schema}.finance_royalty_payment (payment_id, company_id, period, amount, paid_on, method, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)");
-                $stmt->bind_param('sssisss', $id, $companyId, $month, $amount, $paidOn, $method, $by);
-                $stmt->execute();
-                $stmt->close();
-                $conn->commit();
-                auditLog($conn, $decoded, 'royalty.payment', 'finance_royalty_payment', $id, null, ['company_id' => $companyId, 'period' => $month, 'amount' => $amount, 'method' => $method]);
-            } catch (Throwable $e) {
-                $conn->rollback();
-                throw $e;
             } finally {
                 $stmtRel = $conn->prepare('SELECT RELEASE_LOCK(?)');
                 $stmtRel->bind_param('s', $lockName);
@@ -92,22 +96,24 @@ try {
         case 'DELETE':
             $id = trim((string)($_GET['payment_id'] ?? ''));
             if ($id === '') jsonResponse(422, 'payment_id wajib diisi');
-            // Whose payment is it? Only somebody with access to that outlet may remove it, and what was removed is kept in the audit log (A3-030).
-            $stmt = $conn->prepare("SELECT company_id, period, amount, paid_on, method, recorded_by FROM {$schema}.finance_royalty_payment WHERE payment_id = ?");
+            // Whose payment is it? Only somebody with access to that outlet may void it. The row stays (who voided it and when), so a
+            // correction leaves a trail (A3-030).
+            $stmt = $conn->prepare("SELECT company_id, period, amount, paid_on, method, recorded_by FROM {$schema}.finance_royalty_payment WHERE payment_id = ? AND voided_at IS NULL");
             $stmt->bind_param('s', $id);
             $stmt->execute();
             $before = $stmt->get_result()->fetch_assoc();
             $stmt->close();
             if (!$before) jsonResponse(404, 'Pembayaran tidak ditemukan');
             requireCompanyAccess($conn, $decoded, $before['company_id']);
-            $stmt = $conn->prepare("DELETE FROM {$schema}.finance_royalty_payment WHERE payment_id = ?");
-            $stmt->bind_param('s', $id);
+            $by = $decoded->username;
+            $stmt = $conn->prepare("UPDATE {$schema}.finance_royalty_payment SET voided_at = NOW(), voided_by = ? WHERE payment_id = ? AND voided_at IS NULL");
+            $stmt->bind_param('ss', $by, $id);
             $stmt->execute();
             $n = $stmt->affected_rows;
             $stmt->close();
             if ($n === 0) jsonResponse(404, 'Pembayaran tidak ditemukan');
-            auditLog($conn, $decoded, 'royalty.payment_delete', 'finance_royalty_payment', $id, $before, null);
-            jsonResponse(200, 'Pembayaran dihapus');
+            auditLog($conn, $decoded, 'royalty.payment_void', 'finance_royalty_payment', $id, $before, ['voided_by' => $by]);
+            jsonResponse(200, 'Pembayaran dibatalkan');
             break;
 
         default:

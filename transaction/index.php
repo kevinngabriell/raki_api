@@ -67,7 +67,7 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
     $result = $stmt->get_result();
     if ($result->num_rows === 0) {
         logApiError($conn, [
-            'error_level'   => 'error',
+            'error_level'   => 'warning',
             'http_status'   => 404,
             'endpoint'      => '/transaction/index.php',
             'method'        => 'GET',
@@ -351,6 +351,9 @@ function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $r
         $stmt->bind_param('s', $transaction_id);
         $stmt->execute();
         $stmt->close();
+
+        // The sale's stamp goes back with it (A2-031).
+        stampReverse($conn, $schema, (string)$transaction_id, (string)$decoded->username);
 
         foreach (['transaction_detail', 'transaction_payment', 'transaction_promo', 'voucher_usage', 'setoran_qris_flag', 'transaction_refund_item', 'transaction_refund', 'transaction'] as $table) {
             $stmt = $conn->prepare("DELETE FROM {$schema}.$table WHERE transaction_id = ?");

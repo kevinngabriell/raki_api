@@ -32,7 +32,8 @@ try {
 
     $start = $_GET['start_date'] ?? date('Y-m-01');
     $end = $_GET['end_date'] ?? date('Y-m-d');
-    [$start, $end] = requireDateRange($start, $end, 731); // two years: the finance report is read per quarter or year
+    [$start, $end] = requireDateRange($start, $end); // at most 365 days (A3-018)
+    ResponseCache::begin('finance-report', $decoded, ResponseCache::ttlForRange($end));
 
     $isOwner = accessIsOwner($decoded);
     $outlets = accessCompanyIds($conn, $decoded);
@@ -69,16 +70,37 @@ try {
     } elseif (accessIsMitra($decoded)) {
         $mitras[$decoded->company_id] = $names[$decoded->company_id] ?? '';
     }
-    $mitraSales = $mitras ? reportSums($conn, "SELECT company_id AS c, COALESCE(SUM(total_amount), 0) AS omzet FROM {$schema}.transaction WHERE company_id IN ({IN}) AND status = 'completed' AND transaction_date BETWEEN ? AND ? GROUP BY company_id", array_keys($mitras), [$start, $end]) : [];
-    $mitraRefunds = $mitras ? reportSums($conn, $refundSql, array_keys($mitras), [$start, $end]) : [];
-    $rules = $mitras ? reportSums($conn, "SELECT company_id AS c, type, percent, fixed FROM {$schema}.finance_royalty_rule WHERE company_id IN ({IN})", array_keys($mitras), []) : [];
+    // Omzet per month (net of refunds), because the rule may differ from month to month (A3-030).
+    $monthly = [];
+    if ($mitras) {
+        foreach ([["SELECT company_id AS c, DATE_FORMAT(transaction_date, '%Y-%m') AS m, COALESCE(SUM(total_amount), 0) AS v FROM {$schema}.transaction WHERE company_id IN ({IN}) AND status = 'completed' AND transaction_date BETWEEN ? AND ? GROUP BY company_id, m", 1],
+                  ["SELECT company_id AS c, DATE_FORMAT(refund_date, '%Y-%m') AS m, COALESCE(SUM(amount), 0) AS v FROM {$schema}.transaction_refund WHERE company_id IN ({IN}) AND refund_date BETWEEN ? AND ? GROUP BY company_id, m", -1]] as [$sql, $sign]) {
+            [$in2, $types2] = accessInList(array_keys($mitras));
+            $stmt = $conn->prepare(str_replace('{IN}', $in2, $sql));
+            $params2 = array_merge(array_keys($mitras), [$start, $end]);
+            $stmt->bind_param($types2 . 'ss', ...$params2);
+            $stmt->execute();
+            foreach ($stmt->get_result() as $r) $monthly[$r['c']][$r['m']] = ($monthly[$r['c']][$r['m']] ?? 0) + $sign * (int)$r['v'];
+            $stmt->close();
+        }
+    }
+    $rulesByCompany = [];
+    if ($mitras) {
+        [$rin, $rtypes] = accessInList(array_keys($mitras));
+        $ids = array_keys($mitras);
+        $stmt = $conn->prepare("SELECT company_id, effective_from, type, percent, fixed FROM {$schema}.finance_royalty_rule WHERE company_id IN ($rin) ORDER BY effective_from");
+        $stmt->bind_param($rtypes, ...$ids);
+        $stmt->execute();
+        foreach ($stmt->get_result() as $r) $rulesByCompany[$r['company_id']][] = $r;
+        $stmt->close();
+    }
     $months = financeMonthsBetween($start, $end);
     $payments = [];
     if ($mitras && $months) {
         $ids = array_keys($mitras);
         [$pin, $ptypes] = accessInList($ids);
         [$min, $mtypes] = accessInList($months);
-        $stmt = $conn->prepare("SELECT payment_id, company_id, amount, paid_on, method, recorded_by FROM {$schema}.finance_royalty_payment WHERE company_id IN ($pin) AND period IN ($min) ORDER BY paid_on");
+        $stmt = $conn->prepare("SELECT payment_id, company_id, amount, paid_on, method, recorded_by FROM {$schema}.finance_royalty_payment WHERE company_id IN ($pin) AND period IN ($min) AND voided_at IS NULL ORDER BY paid_on");
         $params = array_merge($ids, $months);
         $stmt->bind_param($ptypes . $mtypes, ...$params);
         $stmt->execute();
@@ -88,12 +110,18 @@ try {
     $royalties = [];
     $royaltyTotal = 0;
     foreach ($mitras as $cid => $cname) {
-        $omzet = max(0, (int)($mitraSales[$cid]['omzet'] ?? 0) - (int)($mitraRefunds[$cid]['v'] ?? 0));
-        $rule = $rules[$cid] ?? null;
-        $amount = $rule ? financeRoyalty($rule, $omzet, $start, $end) : 0;
+        $byMonth = array_map(fn($v) => max(0, $v), $monthly[$cid] ?? []);
+        $omzet = array_sum($byMonth);
+        $history = $rulesByCompany[$cid] ?? [];
+        $rule = financeRuleAt($history, $end); // what the outlet pays now; the amount below uses each month's own rule
+        $amount = financeRoyaltyHistory($history, $byMonth, $start, $end);
+        $next = null;
+        foreach ($history as $h) if ($h['effective_from'] > $end && ($next === null || $h['effective_from'] < $next['effective_from'])) $next = $h;
         $royaltyTotal += $amount;
         $royalties[] = [
             'company_id' => $cid, 'company_name' => $cname, 'type' => $rule['type'] ?? 'pct', 'percent' => (float)($rule['percent'] ?? 0), 'fixed' => (int)($rule['fixed'] ?? 0),
+            'effective_from' => $rule['effective_from'] ?? null,
+            'next_rule' => $next ? ['effective_from' => $next['effective_from'], 'type' => $next['type'], 'percent' => (float)$next['percent'], 'fixed' => (int)$next['fixed']] : null,
             'omzet' => $omzet, 'amount' => $amount, 'paid' => array_sum(array_column($payments[$cid] ?? [], 'amount')), 'payments' => $payments[$cid] ?? [],
         ];
     }

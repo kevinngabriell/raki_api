@@ -133,7 +133,7 @@ function getAllCategory($conn, $schema, $params, $page = 1, $limit = 10) {
         jsonResponse(200, 'Category found', $response);
     } else {
         $stmt->close();
-        jsonResponse(404, 'Category not found');
+        jsonEmptyList('Category not found');
     }
 }
 

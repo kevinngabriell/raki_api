@@ -2602,38 +2602,6 @@
           }
         }
       ]
-    },
-    {
-      "name": "Public",
-      "description": "Public endpoints (no authentication required)",
-      "item": [
-        {
-          "name": "Active Driver Stocks",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{base_url}}/public/active-driver-stocks.php",
-              "host": [
-                "{{base_url}}"
-              ],
-              "path": [
-                "public",
-                "active-driver-stocks.php"
-              ],
-              "query": [
-                {
-                  "key": "company_id",
-                  "value": "{{company_id}}",
-                  "description": "Optional: filter by company",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Get active driver sessions and their remaining stock. Public endpoint, phone numbers are masked."
-          }
-        }
-      ]
     }
   ]
 }

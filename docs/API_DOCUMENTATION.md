@@ -37,7 +37,7 @@
 14. [Supply](#supply)
 15. [Settings](#settings)
 16. [Notification](#notification)
-17. [Public Endpoints](#public-endpoints)
+17. [Endpoint Tambahan](#endpoint-tambahan)
 18. [Error Responses](#error-responses)
 
 ---
@@ -594,8 +594,8 @@ Results are ordered by creation time. `image_url` / `thumb_url` are `null` when 
         "category_id": "cat001",
         "category_name": "Coffee",
         "price": 15000,
-        "image_url": "https://your-domain.com/uploads/kopi-susu.jpg",
-        "thumb_url": "https://your-domain.com/uploads/thumbs/kopi-susu.jpg",
+        "image_url": "https://your-domain.com/media.php?key=raki%2Fmenu%2F2026-12%2Fkopi-susu.jpg",
+        "thumb_url": "https://your-domain.com/media.php?key=raki%2Fmenu%2F2026-12%2Fkopi-susu_thumb.webp",
         "is_active": 1,
         "created_at": "2025-01-01 08:00:00"
       }
@@ -1005,7 +1005,7 @@ Get the active session for a specific driver.
       {
         "menu_id": "menu001",
         "menu_name": "Kopi Susu",
-        "image_url": "https://your-domain.com/uploads/kopi-susu.jpg",
+        "image_url": "https://your-domain.com/media.php?key=raki%2Fmenu%2F2026-12%2Fkopi-susu.jpg",
         "price": 15000,
         "qty_start": 50,
         "qty_end": null,
@@ -1158,7 +1158,7 @@ The data the device keeps while offline. Query: `company_id` (optional, defaults
 | `menus` | Active, unarchived menus with `price`, category, `sell_outlet`, `sell_abang`, `sugar_ice` |
 | `packages` | Active, unarchived packages with `package_price`, sales channel, availability fields, and `menu_ids` (the components) |
 | `promos` | Active promos for the company, with their rules as the promo engine reads them (see [Promo](#promo)) |
-| `vouchers` | Active, unexpired vouchers for the company: `voucher_code` (plain code) or `unique_codes` (unused codes of a batch), `discount_*`, `min_transaction`, `usage_type`, `max_total_usage`, `used_count`, `channels`, `company_ids`, `scope` |
+| `vouchers` | Active, unexpired vouchers for the company: `voucher_code` (plain code) or `unique_codes_left` (how many unused codes of a batch remain; the codes are not sent), `discount_*`, `min_transaction`, `usage_type`, `max_total_usage`, `used_count`, `channels`, `company_ids`, `scope` |
 | `generated_at` | Jakarta time the snapshot was made |
 
 The server still recalculates every sale on sync. The snapshot is only what the device needs to show the right price.
@@ -1667,7 +1667,9 @@ Amounts sum `transaction_payment.amount`, so a split payment counts once in each
 
 ### GET /dashboard/statistic.php
 
-Get advanced analytics for a date range.
+Get advanced analytics for a date range. The range is at most 365 days between `start_date` and `end_date` (422 otherwise).
+
+The answer is cached per user, role, company and query: 60 seconds for a range that includes today, 15 minutes for a finished range. Any successful write request (POST/PUT/PATCH/DELETE) clears the cache, so a new sale shows up on the next read. The header `X-Cache` is `HIT` or `MISS`. `finance/report.php` works the same way and has the same 365-day limit.
 
 **Auth:** Bearer Token
 
@@ -1759,7 +1761,7 @@ Get the reward catalog. **No authentication required.**
         "reward_name": "Free Coffee",
         "point_cost": 500,
         "description": "Redeem for 1 free Kopi Susu",
-        "image_url": "https://your-domain.com/uploads/free-coffee.jpg",
+        "image_url": "https://your-domain.com/media.php?key=raki%2Fmenu%2F2026-12%2Ffree-coffee.jpg",
         "stock": 10,
         "is_active": 1,
         "valid_from": "2026-01-01",
@@ -2562,13 +2564,14 @@ For richer session detail (stock levels, payments taken so far) for currently-ac
 }
 ```
 
+**Catatan:** `company_id` tidak dikirim di body; server memakai company dari token. `POST`/`PUT`/`DELETE` hanya untuk Owner atau Mitra (`requireManager`); daftar kosong → 404 `empty_list`.
+
 **POST Request Body:**
 
 ```json
 {
   "supplier_name": "PT Susu Segar",
   "contact_person": "Andi",
-  "company_id": "company6abc123",
   "phone": "628111222333",
   "email": "andi@sususegar.com",
   "address": "Jl. Raya No.1, Jakarta",
@@ -2678,8 +2681,8 @@ Create a new supply order. Triggers a WhatsApp notification to the receiving com
 |-------|------|----------|-------------|
 | `from_company_id` | string | Yes | Requesting company ID |
 | `to_company_id` | string | Yes | Receiving company ID |
-| `total_amount` | int | Yes | Total order value in IDR |
-| `items` | array | Yes | Array of `{ ingredient_id, qty, unit_price }` |
+| `total_amount` | int | Yes (diabaikan) | Wajib ada demi kompatibilitas, tetapi server **menimpanya**: total dihitung dari harga katalog × qty |
+| `items` | array | Yes | Array of `{ ingredient_id, qty, unit_price }`. `unit_price` wajib ada tetapi **ditimpa** harga katalog; bahan tanpa harga katalog → 422 `no_catalog_price`. `to_company_id` harus pusat (422 `invalid_destination`) |
 | `notes` | string | No | Notes for the order |
 
 **Response 201:**
@@ -2703,7 +2706,7 @@ Create a new supply order. Triggers a WhatsApp notification to the receiving com
 
 Update supply order status and optionally add shipping information.
 
-**Auth:** Bearer Token
+**Auth:** Bearer Token. Alur status: `pending → approved\|rejected`, `approved → processing\|cancelled`, `processing → shipped\|cancelled`, `shipped → completed`. Hanya pusat yang boleh semua perubahan; outlet hanya boleh menyelesaikan (`completed`) order `shipped` miliknya. Perpindahan yang tidak sah → **409** `invalid_transition` (`details.from` = status sekarang); status sudah berubah oleh orang lain → **409** `status_changed`. `reason` (maks 500 karakter) wajib untuk `rejected` dan `cancelled` (422) dan dicatat di riwayat order.
 
 **Request Body:**
 
@@ -2745,13 +2748,43 @@ Update supply order status and optionally add shipping information.
 
 ---
 
+### POST /supply/payment_upload.php
+
+Meminta tiket upload bukti pembayaran. File dikirim **langsung ke object storage** (R2) lewat presigned URL, tidak lewat server API.
+
+**Auth:** Bearer Token, Owner (pusat) saja.
+
+**Request Body:** `{ "content_type": "image/jpeg|image/png|image/webp", "size": 183204 }` (`size` dalam byte, maks `IMAGE_MAX_BYTES`).
+
+**Response 200:** `{ "upload_url": "https://…r2…?X-Amz-…", "method": "PUT", "headers": { "Content-Type": "image/jpeg" }, "proof_key": "raki/supply-payment/2026-12/<hex>.jpg", "expires_in": 600 }`
+
+Klien lalu `PUT` file ke `upload_url` dengan header `Content-Type` yang sama persis, lalu mengirim `proof_key` ke `POST /supply/payment.php`. Bucket harus punya aturan CORS yang mengizinkan `PUT` dengan header `Content-Type` dari origin dashboard.
+
+---
+
+### POST /supply/payment.php
+
+Mencatat pembayaran order supply Mitra yang sudah diterima (cicilan boleh; melebihi sisa tagihan ditolak 409 `over_payment`).
+
+**Auth:** Bearer Token, Owner (pusat) saja.
+
+**Request Body:** `{ "supply_order_id", "amount", "paid_on": "YYYY-MM-DD", "method": "tunai|transfer", "proof_key"? }`
+
+`proof_key` dari `payment_upload.php`. Server memeriksa objeknya ada, ukuran dan tipenya sesuai (objek yang tidak sesuai dihapus), dan belum dipakai pembayaran lain (409 `proof_used`). Bentuk lama (multipart dengan field `proof`) masih diterima tetapi file melewati server.
+
+**Response 201:** `{ "payment_id", "remaining" }`
+
+Bukti bersifat privat: `proof_url` pada `GET /supply/order.php` berupa presigned URL berumur 15 menit, dan `media.php` tidak melayani folder `supply-payment`. Ambil ulang order untuk mendapat link baru.
+
+---
+
 ## Settings
 
 ### /settings/uom.php
 
 Manage units of measurement (UOM).
 
-**Auth:** Bearer Token (all methods)
+**Auth:** `GET` publik; `POST`/`PUT`/`DELETE` butuh Bearer Token dan peran menu manager (Owner).
 
 **GET Query Parameters:** `uom_id`, `params`, `page` (default 1), `limit` (default 10)
 
@@ -2865,44 +2898,104 @@ Update notification preferences.
 
 ---
 
-## Public Endpoints
+## Endpoint Tambahan
 
-### GET /public/active-driver-stocks.php
+Referensi ringkas untuk endpoint yang belum punya bagian sendiri di atas. Semua memakai envelope standar dan `Authorization: Bearer <token>` kecuali disebut lain. "Manager" = Owner atau Mitra (`requireManager`); `company_id` selalu diperiksa terhadap outlet milik pemanggil. Daftar kosong dijawab **404** dengan `data.reason = "empty_list"` (lihat Error Responses). Rincian field ada di komentar kepala tiap file.
 
-Get all active drivers and their remaining stock. Driver phone numbers are partially masked. **No authentication required.**
+### Account
 
-**Query Parameters:**
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `POST /account/refresh.php` | Bearer (boleh sudah kedaluwarsa, maks 30 hari) | Menukar token menjadi token baru 8 jam. Respons `{ token, expires_in, user: { iat, exp, username, company_id, role } }`. Rincian: `docs/SESSION_REFRESH.md`. |
+| `POST /account/sso.php` | Publik (assertion dari Movira Core) | Body `{ assertion }`. Mengeluarkan token yang sama dengan `account/login.php` dengan aturan status akun yang sama. |
+| `GET /account/cashiers.php?company_id` | Manager | Akun yang melakukan penjualan di outlet: `[{ username, full_name, kind: "outlet"\|"abang", account_status }]` (filter Kasir di Transaksi). |
+| `GET\|POST\|PATCH /account/company_code.php` | GET: Owner atau Mitra (outlet sendiri); POST/PATCH: Owner | GET `?company_id` kode saat ini dan statusnya. POST `{ company_id }` membuat kode baru, kode lama langsung tidak berlaku. PATCH `{ company_id, is_active }` menyala/matikan kode. |
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `company_id` | string | No | Filter by company |
+### Abang
 
-**Response 200:**
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `PUT /abang/index.php` | Manager | Body `{ username, company_id, full_name?, new_username?, phone_number? }`. Ganti username memindahkan semua referensi (`ACCOUNT_USERNAME_COLUMNS`) dan membuat token lama ditolak (401). |
+| `PATCH /abang/index.php` | Manager | Body `{ username, company_id, action: "deactivate"\|"activate" }`. Menonaktifkan juga menutup sesi kerja yang terbuka; token abang ditolak dengan `reason: "inactive"`. |
+| `GET /abang/locations.php?company_id` | Manager | Posisi terakhir tiap abang dengan sesi terbuka: `[{ username, latitude, longitude, updated_at }]`. Diambil dari transaksi terakhir sesi yang membawa koordinat. |
+| `GET /session/history.php?username&start_date&end_date` | Manager | Sesi kerja lampau satu abang: `[{ started_at, ended_at, cash_end, menus: [{ menu_name, thumb_url, qty_start, qty_sold, qty_left }] }]`. |
 
-```json
-{
-  "success": true,
-  "message": "Active drivers + stock found",
-  "data": [
-    {
-      "session_id": "ses_6abc123",
-      "started_at": "2026-06-24 08:00:00",
-      "driver_display": "Abang 6281****789",
-      "menus": [
-        {
-          "menu_id": "menu001",
-          "menu_name": "Kopi Susu",
-          "category_name": "Coffee",
-          "thumb_url": "https://your-domain.com/uploads/thumbs/kopi-susu.jpg",
-          "qty_left": 25
-        }
-      ]
-    }
-  ],
-  "meta": null,
-  "error": null
-}
-```
+### Bonus
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET /bonus/payout.php?company_id&start&end` | Manager | Bonus mingguan yang sudah dibayar: `[{ username, week_start, amount, paid_on, paid_by }]` untuk minggu yang mulai di `[start, end]`. |
+| `POST /bonus/payout.php` | Manager | Body `{ company_id, paid_on, items: [{ username, week_start, amount? }] }`. `week_start` = Senin minggu bonus (Senin–Sabtu). Nominal selalu dihitung server dari penjualan minggu itu dan tier bonus; `amount` opsional dan ditolak bila berbeda. Minggu belum selesai atau bonus Rp 0 ditolak. |
+| `DELETE /bonus/payout.php?company_id&username&week_start` | Manager | Membatalkan payout yang salah. |
+
+### Dashboard
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET /dashboard/company.php` | Owner | Semua outlet dengan penanda `is_mitra`. |
+| `GET /dashboard/hourly.php?company_id&date` | Manager | Cup per jam untuk tanggal itu dan hari yang sama pekan lalu: `[{ hour, cups_today, cups_compare }]` untuk jam 0–23 (Jam Ramai). |
+| `GET /dashboard/forecast.php?company_id&date` | Manager | Prediksi produksi (default besok): rata-rata cup per menu pada hari yang sama dalam 4 pekan terakhir. `{ total_cups, last_week_same_day, menus: [{ menu_name, cups, change }] }`. |
+| `GET /dashboard/weekly_report.php?company_id&start_date&end_date` | Bearer | Data laporan mingguan. Tanpa `company_id` (semua outlet) hanya Owner. |
+
+### Voucher dan diskon
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `POST /voucher/check.php` | Bearer | Pratinjau tanpa menulis apa pun untuk POS. Body `{ company_id?, code, channel: "outlet"\|"abang", items: [{ menu_id\|package_id, quantity, unit_price }], transaction_date? }` → `{ valid, reason, voucher_name, discount_amount, total_amount, min_subtotal? }`. Promo dihitung dulu (voucher bisa digabung promo). Pemakaian dicatat oleh `POST /transaction/index.php`. |
+| `GET /voucher/codes.php?voucher_id` | Manager | Kode dalam satu batch voucher unik: `[{ code, used_at, used_by, total_amount }]`. |
+| `GET /discount/usage.php?kind=voucher\|promo&id` | Manager | Pemakaian: `{ per_day, per_outlet, per_channel: { outlet, abang }, recent }`. Channel = peran kasir (Abang → abang, lainnya → outlet). |
+
+### Menu
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `PUT /menu/category_order.php` | Menu manager | Body `{ category_ids: [...] }`: urutan penuh kategori (dipakai juga tab POS). |
+
+### Setoran
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET /setoran/day.php?company_id&date` | Manager | Setoran satu hari: `{ done, cash[], qris{}, edc{} }`. Uang yang diharapkan dari penjualan; yang disetor dari `work_session.cash_end`, file settlement, dan alasan yang diketik. |
+| `PATCH /setoran/day.php` | Manager | Body `{ company_id, date, action: "finish"\|"reopen" }`. |
+| `PATCH /setoran/cash.php` | Manager | Body `{ company_id, date, point_id, reason }`: alasan selisih kas. |
+| `PATCH /setoran/qris.php` | Manager | Body `{ company_id, date, typed_total }` (total QRIS dari mutasi bank, `null` menghapus) atau `{ company_id, transaction_id, status: "received"\|"problem"\|"open" }` untuk penjualan QRIS yang belum cocok. |
+| `POST /setoran/settlement.php` | Manager | Multipart `{ company_id, date, kind: "qris"\|"edc", file }`. CSV (koma/titik koma) atau .xlsx dengan kolom nominal dan opsional jam; `day.php` mencocokkannya dengan penjualan lewat nominal + jam. |
+
+### Keuangan
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET\|POST\|PUT\|DELETE /finance/expense.php` | Owner (outlet sendiri + `pusat`) atau Mitra (outlet sendiri) | Biaya manual. GET `?start_date&end_date`. POST `{ company_id, category, amount, expense_date, note?, repeat_monthly? }`. PUT `{ expense_id, category, amount, expense_date, note, scope: "this"\|"forward" }`. DELETE `?expense_id&scope`. Biaya berulang adalah aturan yang dijadikan satu baris per bulan saat dibaca. |
+| `PUT /finance/royalty.php` | Owner | Aturan royalti Mitra `{ company_id, type: "pct"\|"fix"\|"both", percent, fixed, effective_from? }`. Aturan berupa riwayat; berlaku mulai `effective_from` (tanggal 1), default bulan depan, tidak mengubah bulan lampau. Tanggal di/sebelum bulan yang sudah punya pembayaran → 409 `period_locked`. |
+| `POST /finance/royalty_payment.php` | Owner | `{ company_id, month: "YYYY-MM", amount, paid_on, method: "tunai"\|"transfer" }`. Cicilan boleh; melebihi sisa → 409 `over_payment`. |
+| `DELETE /finance/royalty_payment.php?payment_id` | Akses ke outlet itu | Membatalkan (void) pembayaran; baris tetap ada dengan `voided_at/voided_by` dan diabaikan semua jumlah. |
+| `POST\|DELETE /finance/klop.php` | Owner | Tautan satu arah RAKI → Klop. POST menjawab 503 sampai alur login Klop ada; DELETE memutus tautan yang tersimpan. |
+
+### Supply
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET /supply/stock.php?company_id` | Pusat atau staf outlet itu | `{ last_count_at, items: [{ ingredient_id, counted_qty, received_since }] }`; `received_since` = qty order supply selesai setelah hitung terakhir. |
+| `POST /supply/stock.php` | Pusat atau staf outlet itu | `{ company_id, items: [{ ingredient_id, qty }] }`: menyimpan hitungan stok yang menjadi titik awal baru. |
+
+### Settings
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET /settings/target.php?company_id` | Owner atau Mitra (outlet sendiri) | `{ daily_target, monthly_target }` (`null` = belum diatur). |
+| `PUT /settings/target.php` | Owner | `{ company_id, daily_target, monthly_target }`; 0 atau `null` menghapus target. |
+| `GET /settings/wa-recap.php?company_id` | Manager | `{ enabled, send_time: "HH:MM", destination, last_sent_date }`. |
+| `PUT /settings/wa-recap.php` | Manager | `{ company_id, enabled, send_time, destination? }`; `destination` kosong = kontak PIC outlet. |
+| `POST /settings/wa-recap.php?action=send` | Manager | `{ company_id, date? }`: kirim rekap sekarang (default hari ini). |
+
+### Notifikasi dan cron
+
+| Endpoint | Auth | Fungsi |
+|---|---|---|
+| `GET /notification/feed.php?page&limit&unread=1` | Bearer | Lonceng notifikasi: `{ unread_count, items: [{ id, type, title, body, read, created_at, resource_type, resource_id, company_id }], pagination }`. `limit` maks 15; `?before=<created_at>` tetap bisa sebagai kursor. |
+| `PATCH /notification/feed.php` | Bearer | `{ ids: [...] }` atau `{ all: true }`: tandai terbaca (status per user). |
+| `POST /notification/weekly_report_email.php` | Owner | Kirim laporan mingguan lewat email: `{ company_id, start_date, end_date, to, recipient_name }`. `GET ?mode=data\|preview` untuk debug/pratinjau. |
+| `notification/daily_summary.php`, `notification/outlet_daily_recap.php`, `notification/wa_recap_cron.php`, `notification/weekly_report_cron.php` | Cron (`requireCronSecret`) | Dijalankan dari CLI oleh scheduler. Lewat HTTP hanya bila `CRON_HTTP_ENABLED=1` dengan header `X-Cron-Secret`. Pengiriman diklaim di tabel `cron_run`, jadi panggilan ulang di periode yang sama tidak mengirim dobel. `wa_recap_cron` dipanggil tiap ~5 menit. |
 
 ---
 
@@ -2945,4 +3038,4 @@ Every endpoint (except the CLI cron scripts, see the note at the top) answers er
 
 ---
 
-*Envelope, error table and examples synced with the code on 2026-12-20. Endpoints still missing here are listed by `php scripts/check_docs.php`.*
+*Envelope, error table, contoh, dan semua file endpoint disinkronkan dengan kode pada 2026-12-20. `php scripts/check_docs.php --strict` (dijalankan di CI) gagal bila ada file endpoint baru yang belum disebut di sini. Foto disajikan lewat `media.php` (bucket R2 privat); URL contoh di atas hanya bentuknya.*

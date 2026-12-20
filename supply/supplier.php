@@ -105,16 +105,7 @@ function getAllSupplier($conn, $schema, $params, $company_id, $page = 1, $limit 
         jsonResponse(200, 'Supplier found', $response);
     } else {
         $query_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 404,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'GET',
-            'error_message' => 'Supplier not found',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
-        jsonResponse(404, 'Supplier not found');
+        jsonEmptyList('Supplier not found');
     }
 }
 
@@ -140,7 +131,7 @@ function getDetailSupplier($conn, $schema, $supplier_id, $company_id){
     } else {
         $stmt->close();
         logApiError($conn, [
-            'error_level'   => 'error',
+            'error_level'   => 'warning',
             'http_status'   => 404,
             'endpoint'      => '/supply/supplier.php',
             'method'        => 'GET',

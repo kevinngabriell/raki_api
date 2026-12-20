@@ -24,6 +24,11 @@ if ($key === '' || strlen($key) > 300 || !preg_match('#^raki/[A-Za-z0-9][A-Za-z0
     mediaFail(404, 'Not Found');
 }
 
+// Private files (supply payment proofs) are never proxied: they are opened with a short-lived presigned URL (A3-029).
+if (ObjectStorage::isPrivateKey($key)) {
+    mediaFail(404, 'Not Found');
+}
+
 $types = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'];
 $ext = strtolower(pathinfo($key, PATHINFO_EXTENSION));
 if (!isset($types[$ext])) {

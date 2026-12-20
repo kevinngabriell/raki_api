@@ -68,7 +68,9 @@ function posSnapshotVouchers(mysqli $conn, string $schema, string $companyId): a
             'voucher_name' => $v['voucher_name'],
             // A plain code; batches of unique codes use unique_codes instead (same as voucherFindByCode).
             'voucher_code' => $isUnique ? null : voucherNormalizeCode($v['voucher_code'] ?? ''),
-            'unique_codes' => $uniqueCodes,
+            // The unused codes themselves are NOT sent (A2-032): any cashier device could read and share them.
+            // The device only gets how many are left; validation of a unique code stays on the server.
+            'unique_codes_left' => count($uniqueCodes),
             'discount_type' => $v['discount_type'],
             'discount_value' => (int)$v['discount_value'],
             'max_discount' => $v['max_discount'] !== null ? (int)$v['max_discount'] : null,
@@ -169,8 +171,12 @@ try {
         'promos' => promoLoadActive($conn, $schema, $company_id),
         'vouchers' => posSnapshotVouchers($conn, $schema, $company_id),
     ];
-    // version changes whenever any price, rule, or availability in the snapshot changes.
-    $data = ['version' => sha1(json_encode($data))] + $data;
+    // version changes whenever any price, rule, or availability in the snapshot changes. Volatile counters
+    // (voucher used_count, unique_codes_left) are left out so one voucher use does not make every device redownload (A2-032).
+    $stable = $data;
+    foreach ($stable['vouchers'] as &$sv) { unset($sv['used_count'], $sv['unique_codes_left']); }
+    unset($sv);
+    $data = ['version' => sha1(json_encode($stable))] + $data;
     $data['generated_at'] = getCurrentDateTimeJakarta();
 
     jsonResponse(200, 'Menu snapshot', $data);

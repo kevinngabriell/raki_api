@@ -150,5 +150,11 @@ check('abang does not need business name', isset(accountValidateRegistration(arr
 check('password over 72 bytes rejected (bcrypt would truncate it)', accountValidateRegistration(array_merge($base, ['password'=>str_repeat('a', 73)]))['error'], 'Password maksimal 72 karakter.');
 check('password with quote is accepted as typed', isset(accountValidateRegistration(array_merge($base, ['password'=>"pa'ss\\word1"]))['data']), true);
 
+check('username columns: no duplicates', count(ACCOUNT_USERNAME_COLUMNS), count(array_unique(array_map(fn($c) => implode('.', $c), ACCOUNT_USERNAME_COLUMNS))));
+check('username columns: the original four are covered', array_values(array_filter(
+    [['transaction', 'created_by'], ['transaction', 'created_for'], ['work_session', 'user_id'], ['bonus_payout', 'username']],
+    fn($c) => !in_array($c, ACCOUNT_USERNAME_COLUMNS, true))), []);
+check('username columns: log tables are not rewritten', array_values(array_filter(ACCOUNT_USERNAME_COLUMNS, fn($c) => in_array($c[0], ['log_request', 'audit_log'], true))), []);
+
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);
