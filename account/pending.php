@@ -77,10 +77,10 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     $action = strtolower(trim((string)($input['action'] ?? '')));
 
     if ($userId === '') {
-        jsonResponse(400, 'user_id wajib diisi.');
+        jsonResponse(422, 'user_id wajib diisi.');
     }
     if (!in_array($action, ['approve', 'reject'], true)) {
-        jsonResponse(400, "action harus 'approve' atau 'reject'.");
+        jsonResponse(422, "action harus 'approve' atau 'reject'.");
     }
 
     $appId = ACCOUNT_RAKI_APP_ID;
@@ -154,7 +154,7 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
         // Driver: the outlet is fixed by the company code they used.
         $givenCompany = trim((string)($input['company_id'] ?? ''));
         if ($givenCompany !== '' && $givenCompany !== $requestedCompanyId) {
-            jsonResponse(400, 'Driver ini mendaftar dengan kode perusahaan lain.');
+            jsonResponse(422, 'Driver ini mendaftar dengan kode perusahaan lain.');
         }
         $companyId = $requestedCompanyId;
     } elseif (trim((string)($user['pending_company_id'] ?? '')) !== '') {
@@ -164,7 +164,7 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
     } else {
         $ownerCompanyId = $decoded->company_id ?? null;
         if (!$ownerCompanyId) {
-            jsonResponse(400, 'Akun owner tidak terhubung ke perusahaan.');
+            jsonResponse(422, 'Akun owner tidak terhubung ke perusahaan.');
         }
         $companyId = trim((string)($input['company_id'] ?? '')) ?: $ownerCompanyId;
         if ($companyId !== $ownerCompanyId && !in_array($companyId, $accessIds, true)) {
@@ -174,11 +174,11 @@ function reviewPendingAccount($conn, $input, $decoded, bool $isOwner){
 
     $appRoleId = trim((string)($input['app_role_id'] ?? ''));
     if ($appRoleId === '') {
-        jsonResponse(400, 'app_role_id wajib diisi.');
+        jsonResponse(422, 'app_role_id wajib diisi.');
     }
     $roleName = accountRoleName($conn, $appRoleId);
     if ($roleName === null) {
-        jsonResponse(400, 'app_role_id tidak valid.');
+        jsonResponse(422, 'app_role_id tidak valid.');
     }
     // By role id, not by name: a new role called e.g. "Outlet Admin" must not become grantable by accident (A1-015).
     if (!accountIsGrantableRole($appRoleId)) {
@@ -259,7 +259,7 @@ switch ($_SERVER['REQUEST_METHOD']) {
     case 'PATCH':
         $input = json_decode(file_get_contents('php://input'), true);
         if (!is_array($input)) {
-            jsonResponse(400, 'Invalid JSON body');
+            jsonResponse(422, 'Invalid JSON body');
         }
         reviewPendingAccount($conn, $input, $decoded, $isOwner);
         break;

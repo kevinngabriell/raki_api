@@ -1,6 +1,7 @@
 <?php
 
 require_once(__DIR__ . '/../connection/db.php');
+require_once __DIR__ . '/../transaction/lib.php';
 require_once(__DIR__ . '/../vendor/autoload.php');
 require_once(__DIR__ . '/../general.php');
 require_once(__DIR__ . '/../config.php');
@@ -33,23 +34,13 @@ if ($isHttp) {
     requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
 
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        http_response_code(405);
-        echo json_encode([
-            'status_code'    => 405,
-            'status_message' => 'Method not allowed. Use GET.',
-        ]);
-        exit;
+        jsonResponse(405, 'Method not allowed. Use GET.');
     }
 
     $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
 
     if (!$isDebug && $hour !== 18) {
-        http_response_code(403);
-        echo json_encode([
-            'status_code'    => 403,
-            'status_message' => 'Outlet daily recap can only be sent at 18:00 WIB.',
-        ]);
-        exit;
+        jsonResponse(403, 'Outlet daily recap can only be sent at 18:00 WIB.');
     }
 }
 
@@ -73,9 +64,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
 
     $stmt = $conn->prepare("SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?");
     if (!$stmt) {
-        http_response_code(500);
-        echo json_encode(['status_code' => 500, 'status_message' => 'Database error: unable to prepare company query.']);
-        exit;
+        jsonResponse(500, 'Database error: unable to prepare company query.');
     }
     $stmt->bind_param('s', $companyId);
     $stmt->execute();
@@ -83,9 +72,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
     $stmt->close();
 
     if (!$row || empty($row['pic_contact'])) {
-        http_response_code(404);
-        echo json_encode(['status_code' => 404, 'status_message' => 'PIC WhatsApp number not found for this company_id.']);
-        exit;
+        jsonResponse(404, 'PIC WhatsApp number not found for this company_id.');
     }
 
     $targets[] = [
@@ -101,8 +88,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
         if ($isCli) {
             echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR: {$msg}\n";
         } else {
-            http_response_code(500);
-            echo json_encode(['status_code' => 500, 'status_message' => $msg]);
+            jsonResponse(500, $msg);
         }
         exit;
     }
@@ -125,8 +111,7 @@ if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
         if ($isCli) {
             echo "[" . $now->format('Y-m-d H:i:s') . "] WARNING: {$msg}\n";
         } else {
-            http_response_code(404);
-            echo json_encode(['status_code' => 404, 'status_message' => $msg]);
+            jsonResponse(404, $msg);
         }
         exit;
     }
@@ -155,6 +140,7 @@ foreach ($targets as $target) {
         JOIN {$coreSchema}.app_user u ON u.username = t.created_by
         JOIN {$coreSchema}.app_role r ON r.app_role_id = u.app_role_id
         WHERE t.company_id = ?
+          AND t.status = 'completed'
           AND r.role_name = 'Outlet'
           AND t.transaction_date = ?
     ";
@@ -186,6 +172,15 @@ foreach ($targets as $target) {
     $trxCount    = (int) ($totalsRow['trx_count'] ?? 0);
     $totalAmount = (int) ($totalsRow['total_amount'] ?? 0);
 
+    // Refunds made today on sales of Outlet users reduce the total (A2-029).
+    $stmtRf = $conn->prepare("SELECT COALESCE(SUM(r.amount), 0) FROM {$schema}.transaction_refund r JOIN {$schema}.transaction t ON t.transaction_id = r.transaction_id
+        JOIN {$coreSchema}.app_user u ON u.username = t.created_by JOIN {$coreSchema}.app_role ro ON ro.app_role_id = u.app_role_id
+        WHERE r.company_id = ? AND r.refund_date = ? AND ro.role_name = 'Outlet'");
+    $stmtRf->bind_param('ss', $companyId, $today);
+    $stmtRf->execute();
+    $totalAmount -= (int)$stmtRf->get_result()->fetch_row()[0];
+    $stmtRf->close();
+
     // Skip sending if Outlet had no transactions today
     if ($trxCount === 0) {
         if ($isCli) {
@@ -198,12 +193,13 @@ foreach ($targets as $target) {
     // Cup count, excluding non-cup menu items.
     $excludedPlaceholders = implode(',', array_fill(0, count($excludedMenuIds), '?'));
     $sqlCups = "
-        SELECT SUM(td.quantity) AS total_cups
+        SELECT SUM(" . trxNetQty('td') . ") AS total_cups
         FROM {$schema}.transaction_detail td
         JOIN {$schema}.transaction t ON t.transaction_id = td.transaction_id
         JOIN {$coreSchema}.app_user u ON u.username = t.created_by
         JOIN {$coreSchema}.app_role r ON r.app_role_id = u.app_role_id
         WHERE t.company_id = ?
+          AND t.status = 'completed'
           AND r.role_name = 'Outlet'
           AND t.transaction_date = ?
           AND td.menu_id NOT IN ({$excludedPlaceholders})
@@ -300,13 +296,7 @@ if ($isCli) {
         ? 'Outlet daily recap processed. Check per-company results.'
         : 'Failed to send outlet daily recap for all companies.';
 
-    http_response_code($statusCode);
-    echo json_encode([
-        'status_code'    => $statusCode,
-        'status_message' => $statusMessage,
-        'date'           => $today,
-        'results'        => $results,
-    ]);
+    jsonResponse($statusCode, $statusMessage, ['date' => $today, 'results' => $results]);
 }
 
 exit;

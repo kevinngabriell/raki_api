@@ -15,7 +15,7 @@ require_once 'lib.php';
 function setoranDateParam($raw): string {
     $d = DateTime::createFromFormat('Y-m-d', (string)$raw);
     if (!$d || $d->format('Y-m-d') !== $raw) {
-        jsonResponse(400, 'date harus berformat YYYY-MM-DD');
+        jsonResponse(422, 'date harus berformat YYYY-MM-DD');
     }
     return $raw;
 }
@@ -28,7 +28,7 @@ function setoranDayPayload(mysqli $conn, string $schema, string $companyId, stri
             TIME_FORMAT(IF(t.sell_end IS NOT NULL, CONCAT(t.sell_end, ':00'), TIME(t.created_at)), '%H:%i') AS at,
             tp.payment_method, tp.amount
         FROM {$schema}.transaction t JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id
-        WHERE t.company_id = ? AND t.transaction_date = ?");
+        WHERE t.company_id = ? AND t.transaction_date = ? AND t.status = 'completed'");
     $stmt->bind_param('ss', $companyId, $date);
     $stmt->execute();
     $pays = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
@@ -69,6 +69,21 @@ function setoranDayPayload(mysqli $conn, string $schema, string $companyId, stri
         $point($id, $isAbang ? ($names[$p['cashier']] ?? $p['cashier']) : 'Kasir outlet', $isAbang ? 'abang' : 'outlet');
         $cash[$id]['system'] += (int)$p['amount'];
     }
+
+    // Cash refunds made on this day reduce the cash the cashier should hand in, whatever day the sale was (B4 / A2-029).
+    $stmt = $conn->prepare("SELECT COALESCE(t.created_for, t.created_by) AS cashier, t.created_by, t.session_id, t.source, SUM(r.amount) AS amount
+        FROM {$schema}.transaction_refund r JOIN {$schema}.transaction t ON t.transaction_id = r.transaction_id
+        WHERE r.company_id = ? AND r.refund_date = ? AND r.method = 'cash' AND t.status = 'completed'
+        GROUP BY COALESCE(t.created_for, t.created_by), t.created_by, t.session_id, t.source");
+    $stmt->bind_param('ss', $companyId, $date);
+    $stmt->execute();
+    foreach ($stmt->get_result() as $rf) {
+        $isAbang = isset($abang[$rf['cashier']]);
+        $id = $isAbang ? $rf['cashier'] : 'outlet';
+        $point($id, $isAbang ? ($names[$rf['cashier']] ?? $rf['cashier']) : 'Kasir outlet', $isAbang ? 'abang' : 'outlet');
+        $cash[$id]['system'] -= (int)$rf['amount'];
+    }
+    $stmt->close();
 
     // Closed sessions of the day: what the abang handed in.
     $stmt = $conn->prepare("SELECT user_id, cash_start, cash_end, TIME_FORMAT(ended_at, '%H:%i') AS closed_at FROM {$schema}.work_session
@@ -125,6 +140,24 @@ function setoranDayPayload(mysqli $conn, string $schema, string $companyId, stri
     foreach ($stmt->get_result() as $r) $flags[$r['transaction_id']] = $r['status'];
     $stmt->close();
 
+    // The reason the manager gave when marking a sale (A2-028) lives in the audit log; take the latest per transaction. Tolerates a missing audit table.
+    $flagNotes = [];
+    if ($flags) {
+        try {
+            $ids = array_keys($flags);
+            $in = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = $conn->prepare("SELECT a.target_id, a.note FROM {$schema}.audit_log a
+                JOIN (SELECT target_id, MAX(audit_id) AS last_id FROM {$schema}.audit_log WHERE action = 'setoran.qris_flag' AND target_type = 'transaction' AND target_id IN ($in) GROUP BY target_id) l
+                  ON l.last_id = a.audit_id");
+            $stmt->bind_param(str_repeat('s', count($ids)), ...$ids);
+            $stmt->execute();
+            foreach ($stmt->get_result() as $r) $flagNotes[$r['target_id']] = $r['note'];
+            $stmt->close();
+        } catch (Throwable $e) {
+            // notes are an extra; the rest of the day still loads
+        }
+    }
+
     $byMethod = fn(array $methods) => array_values(array_filter($pays, fn($p) => in_array($p['payment_method'], $methods, true)));
     $qrisPays = $byMethod(['qris', 'qris_midtrans']);
     $edcPays = $byMethod(['edc_flazz']);
@@ -149,7 +182,7 @@ function setoranDayPayload(mysqli $conn, string $schema, string $companyId, stri
         $first = $detail->get_result()->fetch_assoc();
         $unmatched[] = [
             'transactionId' => $p['transaction_id'], 'amount' => (int)$p['amount'], 'seller' => $names[$p['cashier']] ?? $p['cashier'], 'time' => $p['at'],
-            'items' => $first ? $first['name'] . ' ×' . $first['quantity'] : '', 'status' => $flags[$p['transaction_id']] ?? 'open',
+            'items' => $first ? $first['name'] . ' ×' . $first['quantity'] : '', 'status' => $flags[$p['transaction_id']] ?? 'open', 'note' => $flagNotes[$p['transaction_id']] ?? null,
         ];
     }
     $detail->close();
@@ -188,11 +221,11 @@ try {
 
         case 'PATCH':
             $input = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
             $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
             $date = setoranDateParam($input['date'] ?? null);
             $action = $input['action'] ?? '';
-            if (!in_array($action, ['finish', 'reopen'], true)) jsonResponse(400, 'action must be finish or reopen');
+            if (!in_array($action, ['finish', 'reopen'], true)) jsonResponse(422, 'action must be finish or reopen');
             $done = $action === 'finish' ? 1 : 0;
             $by = $done ? $decoded->username : null;
             $stmt = $conn->prepare("INSERT INTO {$schema}.setoran_day (company_id, setoran_date, done, finished_by, finished_at) VALUES (?, ?, ?, ?, IF(?=1, NOW(), NULL))

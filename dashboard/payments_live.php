@@ -25,14 +25,14 @@ try {
     $date = $_GET['date'] ?? date('Y-m-d');
     $parsed = DateTime::createFromFormat('Y-m-d', (string)$date);
     if (!$parsed || $parsed->format('Y-m-d') !== $date) {
-        jsonResponse(400, 'date harus berformat YYYY-MM-DD');
+        jsonResponse(422, 'date harus berformat YYYY-MM-DD');
     }
 
     $schema = DB_SCHEMA;
     $stmt = $conn->prepare("SELECT tp.payment_method, COALESCE(SUM(tp.amount), 0) AS total_amount, COUNT(DISTINCT t.transaction_id) AS trx_count
         FROM {$schema}.transaction t
         JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id
-        WHERE t.company_id = ? AND t.transaction_date = ?
+        WHERE t.company_id = ? AND t.transaction_date = ? AND t.status = 'completed'
         GROUP BY tp.payment_method
         ORDER BY total_amount DESC");
     $stmt->bind_param('ss', $companyId, $date);
@@ -51,7 +51,7 @@ try {
     }
     $stmt->close();
 
-    $stmtTrx = $conn->prepare("SELECT COUNT(*) AS c FROM {$schema}.transaction WHERE company_id = ? AND transaction_date = ?");
+    $stmtTrx = $conn->prepare("SELECT COUNT(*) AS c FROM {$schema}.transaction WHERE company_id = ? AND transaction_date = ? AND status = 'completed'");
     $stmtTrx->bind_param('ss', $companyId, $date);
     $stmtTrx->execute();
     $totalTrx = (int)($stmtTrx->get_result()->fetch_assoc()['c'] ?? 0);

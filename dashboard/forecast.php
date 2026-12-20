@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -14,12 +15,12 @@ require_once '../log.php';
 
 function cupsPerMenu(mysqli $conn, string $schema, string $companyId, array $dates): array {
     [$in, $types] = accessInList($dates);
-    $stmt = $conn->prepare("SELECT m.menu_id, m.menu_name, COALESCE(SUM(td.quantity), 0) AS cups
+    $stmt = $conn->prepare("SELECT m.menu_id, m.menu_name, COALESCE(SUM(" . trxNetQty('td') . "), 0) AS cups
         FROM {$schema}.transaction t
         JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
         JOIN {$schema}.menu m ON m.menu_id = td.menu_id
         LEFT JOIN {$schema}.category_menu c ON c.category_id = m.category_id
-        WHERE t.company_id = ? AND t.transaction_date IN ($in)
+        WHERE t.company_id = ? AND t.status = 'completed' AND t.transaction_date IN ($in)
           AND COALESCE(c.category_name, '') NOT REGEXP '^(topping|add-?on)$'
         GROUP BY m.menu_id, m.menu_name");
     $params = array_merge([$companyId], $dates);
@@ -46,7 +47,7 @@ try {
     $date = $_GET['date'] ?? date('Y-m-d', strtotime('+1 day'));
     $parsed = DateTime::createFromFormat('Y-m-d', (string)$date);
     if (!$parsed || $parsed->format('Y-m-d') !== $date) {
-        jsonResponse(400, 'date harus berformat YYYY-MM-DD');
+        jsonResponse(422, 'date harus berformat YYYY-MM-DD');
     }
 
     $weeks = 4;
@@ -58,7 +59,7 @@ try {
 
     // Divide by the weeks that actually have sales, not a fixed 4: a new outlet (or a closed week) would otherwise be predicted far too low (A3-045).
     [$inHist, $histTypes] = accessInList($history);
-    $stmtWeeks = $conn->prepare("SELECT COUNT(DISTINCT transaction_date) FROM " . DB_SCHEMA . ".transaction WHERE company_id = ? AND transaction_date IN ($inHist)");
+    $stmtWeeks = $conn->prepare("SELECT COUNT(DISTINCT transaction_date) FROM " . DB_SCHEMA . ".transaction WHERE company_id = ? AND status = 'completed' AND transaction_date IN ($inHist)");
     $stmtWeeks->bind_param('s' . $histTypes, $companyId, ...$history);
     $stmtWeeks->execute();
     $weeksWithData = max(1, (int)($stmtWeeks->get_result()->fetch_row()[0] ?? 0));

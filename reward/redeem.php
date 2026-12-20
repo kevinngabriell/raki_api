@@ -39,7 +39,7 @@ function getRedemptions($conn, $schema, $user_id, $company_id) {
 
 function createRedemption($conn, $schema, $input, $user_id, $company_id, $username) {
     $reward_id  = $input['reward_id'] ?? null;
-    if (!$reward_id) jsonResponse(400, 'reward_id is required');
+    if (!$reward_id) jsonResponse(422, 'reward_id is required');
 
     $today = date('Y-m-d');
 
@@ -61,7 +61,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
     $reward = $reward_result->fetch_assoc();
 
     if ($reward['stock'] !== null && (int)$reward['stock'] <= 0) {
-        jsonResponse(400, 'Reward is out of stock');
+        jsonResponse(422, 'Reward is out of stock');
     }
 
     $point_cost = (int)$reward['point_cost'];
@@ -107,7 +107,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
         if ($balance < $point_cost) {
             mysqli_rollback($conn);
             $release_lock();
-            jsonResponse(400, 'Insufficient points', [
+            jsonResponse(422, 'Insufficient points', [
                 'balance'  => $balance,
                 'required' => $point_cost,
             ]);
@@ -151,7 +151,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
             if ($stock_updated < 1) {
                 mysqli_rollback($conn);
                 $release_lock();
-                jsonResponse(400, 'Reward is out of stock');
+                jsonResponse(422, 'Reward is out of stock');
             }
         }
 
@@ -190,12 +190,12 @@ function updateRedemption($conn, $schema, $input, $actor_username, $company_id) 
     $status        = $input['status']        ?? null;
 
     if (!$redemption_id || !$status) {
-        jsonResponse(400, 'redemption_id and status are required');
+        jsonResponse(422, 'redemption_id and status are required');
     }
 
     $allowed_statuses = ['approved', 'rejected', 'claimed', 'expired'];
     if (!in_array($status, $allowed_statuses)) {
-        jsonResponse(400, 'Invalid status. Allowed: ' . implode(', ', $allowed_statuses));
+        jsonResponse(422, 'Invalid status. Allowed: ' . implode(', ', $allowed_statuses));
     }
 
     mysqli_begin_transaction($conn);

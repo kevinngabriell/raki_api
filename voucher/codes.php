@@ -21,7 +21,7 @@ try {
     $schema = DB_SCHEMA;
     $voucherId = trim((string)($_GET['voucher_id'] ?? ''));
     if ($voucherId === '') {
-        jsonResponse(400, 'voucher_id is required');
+        jsonResponse(422, 'voucher_id is required');
     }
 
     $companies = accessCompanyIds($conn, $decoded) ?: ['-'];

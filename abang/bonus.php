@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -128,12 +129,13 @@ function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = nu
     // Prepare the weekly transaction query once (reused for each week)
     // Cups only: add-ons (Topping / Add-on category) do not count, a package counts each menu inside it, and a
     // bundle counts for the abang it was recorded for (created_for), not for the Owner / Mitra who typed it.
-    $stmtTrx = $conn->prepare("SELECT COALESCE(t.created_for, t.created_by) AS created_by, COALESCE(SUM(td.quantity), 0) AS total_item
+    $stmtTrx = $conn->prepare("SELECT COALESCE(t.created_for, t.created_by) AS created_by, COALESCE(SUM(" . trxNetQty('td') . "), 0) AS total_item
              FROM {$schema}.transaction t
              JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
              LEFT JOIN {$schema}.menu m ON m.menu_id = td.menu_id
              LEFT JOIN {$schema}.category_menu c ON c.category_id = m.category_id
              WHERE t.company_id = ?
+             AND t.status = 'completed'
              AND t.transaction_date BETWEEN ? AND ?
              AND COALESCE(c.category_name, '') NOT REGEXP '^(topping|add-?on)$'
              GROUP BY COALESCE(t.created_for, t.created_by)");

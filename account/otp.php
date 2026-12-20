@@ -27,12 +27,12 @@ function createOTP($conn, array $input)
     if (!$phone_number || !is_string($phone_number)) {
         logApiError($conn, [
             'error_level'   => 'warning',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/account/otp.php',
             'method'        => 'POST',
             'error_message' => 'Missing phone number',
         ]);
-        jsonResponse(400, 'Phone number is required');
+        jsonResponse(422, 'Phone number is required');
     }
 
     $stmt = $conn->prepare("SELECT username, phone_number, phone_e164, identity_id, account_status, company_id
@@ -154,7 +154,7 @@ function validateOTP($conn, array $input)
     $otp          = $input['otp'] ?? null;
 
     if (!$phone_number || !$otp || !is_string($phone_number) || !is_scalar($otp)) {
-        jsonResponse(400, 'Phone number and OTP are required');
+        jsonResponse(422, 'Phone number and OTP are required');
     }
 
     // A1-004: wrong codes are counted per phone number (across OTPs, so requesting a new code does not reset it) and per IP.
@@ -205,7 +205,7 @@ function validateOTP($conn, array $input)
 
     if (!$otp_result || $otp_result->num_rows !== 1) {
         $otpFail();
-        jsonResponse(400, 'Invalid OTP');
+        jsonResponse(422, 'Invalid OTP');
     }
 
     $otp_row = $otp_result->fetch_assoc();
@@ -231,11 +231,11 @@ function validateOTP($conn, array $input)
 
     if (!hash_equals($otp_row['otp_hash'], otpHash((string)$otp))) {
         $otpFail();
-        jsonResponse(400, 'Invalid OTP');
+        jsonResponse(422, 'Invalid OTP');
     }
 
     if (strtotime($otp_row['expire_at']) < time()) {
-        jsonResponse(400, 'OTP expired');
+        jsonResponse(422, 'OTP expired');
     }
 
     // Single use, atomically: two parallel requests with the same valid code cannot both log in.
@@ -245,7 +245,7 @@ function validateOTP($conn, array $input)
     $consumed = $stmt->affected_rows === 1;
     $stmt->close();
     if (!$consumed) {
-        jsonResponse(400, 'Invalid OTP');
+        jsonResponse(422, 'Invalid OTP');
     }
     RateLimiter::clear($phoneKey);
 

@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -11,9 +12,9 @@ function getDriverNextBonus($conn, $schemaDB, $username){
     $start = date('Y-m-d', strtotime('monday this week'));
     $end   = date('Y-m-d', strtotime('saturday this week'));
 
-    $stmt = $conn->prepare("SELECT COALESCE(SUM(total_item),0) as total_item
+    $stmt = $conn->prepare("SELECT COALESCE(SUM(" . trxNetTotalItem('`transaction`') . "),0) as total_item
         FROM {$schemaDB}.transaction
-        WHERE created_by = ?
+        WHERE created_by = ? AND status = 'completed'
         AND transaction_date BETWEEN ? AND ?");
     $stmt->bind_param('sss', $username, $start, $end);
     $stmt->execute();

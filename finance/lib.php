@@ -66,7 +66,7 @@ function financeScopes(mysqli $conn, object $decoded): array {
 function financeAssertScope(mysqli $conn, object $decoded, ?string $companyId): string {
     $companyId = trim((string)$companyId);
     if ($companyId === '') {
-        jsonResponse(400, 'company_id wajib diisi');
+        jsonResponse(422, 'company_id wajib diisi');
     }
     if (!in_array($companyId, financeScopes($conn, $decoded), true)) {
         jsonResponse(403, 'Kamu tidak punya akses ke outlet ini');

@@ -29,12 +29,12 @@ try {
         case 'PUT':
             requireOwner($decoded);
             $input = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
             $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
             $vals = [];
             foreach (['daily_target', 'monthly_target'] as $f) {
                 $v = $input[$f] ?? null;
-                if ($v !== null && $v !== '' && (!is_numeric($v) || $v < 0)) jsonResponse(400, "$f harus angka >= 0");
+                if ($v !== null && $v !== '' && (!is_numeric($v) || $v < 0)) jsonResponse(422, "$f harus angka >= 0");
                 $vals[$f] = ($v === null || $v === '' || (int)$v === 0) ? null : (int)$v;
             }
             $by = $decoded->username;

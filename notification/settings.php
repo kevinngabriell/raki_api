@@ -37,7 +37,7 @@ function getNotifSettings($conn, $username, $schema) {
 
 function updateNotifSettings($conn, $username, $schema, array $input) {
     if (!array_key_exists('general_notif', $input)) {
-        jsonResponse(400, 'Missing required field: general_notif');
+        jsonResponse(422, 'Missing required field: general_notif');
     }
 
     $generalNotif = (int)(bool) $input['general_notif'];

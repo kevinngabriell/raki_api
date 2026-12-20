@@ -47,11 +47,11 @@ $lines = posHistoryBuildLines([
     row(['menu_id' => 'menuB', 'menu_name' => 'Raki Signature Aren', 'package_id' => 'pkg001', 'package_name' => 'Bundle 2 Raki Signature Aren 500ML', 'line_no' => 1, 'subtotal' => '7500.00']),
 ]);
 check('menu line gross of promo', $lines[0], [
-    'menu_id' => 'menu001', 'package_id' => null, 'name' => 'Aren Latte', 'quantity' => 2,
+    'detail_id' => null, 'refunded_quantity' => 0, 'menu_id' => 'menu001', 'package_id' => null, 'name' => 'Aren Latte', 'quantity' => 2,
     'unit_price' => 8000, 'subtotal' => 16000, 'sugar_level' => 'Less Sugar', 'ice_level' => 'Normal',
 ]);
 check('package components folded into one line', $lines[1], [
-    'menu_id' => null, 'package_id' => 'pkg001', 'name' => 'Bundle 2 Raki Signature Aren 500ML', 'quantity' => 1,
+    'detail_id' => null, 'refunded_quantity' => 0, 'menu_id' => null, 'package_id' => 'pkg001', 'name' => 'Bundle 2 Raki Signature Aren 500ML', 'quantity' => 1,
     'unit_price' => 15000, 'subtotal' => 15000, 'sugar_level' => null, 'ice_level' => null,
 ]);
 check('two lines total', count($lines), 2);

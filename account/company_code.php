@@ -79,7 +79,7 @@ try {
             requireOwner($decoded);
             $input = json_decode(file_get_contents('php://input'), true);
             if (!is_array($input) || !array_key_exists('is_active', $input) || !is_bool($input['is_active'])) {
-                jsonResponse(400, 'is_active wajib diisi (true atau false).');
+                jsonResponse(422, 'is_active wajib diisi (true atau false).');
             }
             $companyId = requireCompanyAccess($conn, $decoded, $input['company_id'] ?? null);
             $current = companyCodeRow($conn, $companyId);

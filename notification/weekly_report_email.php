@@ -297,8 +297,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         header('Content-Type: text/html; charset=UTF-8');
         echo buildWeeklyReportHtml($data, $recipient_name);
     } else {
-        header('Content-Type: application/json');
-        echo json_encode(['status_code' => 200, 'status_message' => 'Debug data', 'data' => $data], JSON_PRETTY_PRINT);
+        jsonResponse(200, 'Debug data', $data);
     }
     exit;
 }
@@ -307,7 +306,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 $input = json_decode(file_get_contents('php://input'), true);
 
 if (json_last_error() !== JSON_ERROR_NONE || empty($input)) {
-    jsonResponse(400, 'Invalid JSON body.');
+    jsonResponse(422, 'Invalid JSON body.');
 }
 
 $to             = $input['to']             ?? null;

@@ -1,6 +1,7 @@
 <?php
 
 require_once '../connection/db.php';
+require_once __DIR__ . '/../transaction/lib.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
@@ -12,12 +13,12 @@ require_once __DIR__ . '/../setoran/lib.php';
 function getPosHistory($conn, $schema, $params, $decoded){
     $company_id = trim((string)($params['company_id'] ?? ''));
     if ($company_id === '') {
-        jsonResponse(400, 'company_id is required');
+        jsonResponse(422, 'company_id is required');
     }
 
     $bounds = posHistoryDateBounds($params['start_date'] ?? null, $params['end_date'] ?? null);
     if (isset($bounds['error'])) {
-        jsonResponse(400, $bounds['error']);
+        jsonResponse(422, $bounds['error']);
     }
 
     $page  = max(1, (int)($params['page'] ?? 1));
@@ -25,7 +26,7 @@ function getPosHistory($conn, $schema, $params, $decoded){
     $page = pageNumber($page);
     $offset = ($page - 1) * $limit;
 
-    $where = ['t.company_id = ?'];
+    $where = ['t.company_id = ?', "t.status = 'completed'"];
     $args  = [$company_id];
 
     if (accessIsManager($decoded)) {
@@ -70,7 +71,7 @@ function getPosHistory($conn, $schema, $params, $decoded){
 
     // Summary covers every matching transaction, not just this page.
     $summaryRow = DB::query(
-        "SELECT COUNT(*) AS transaction_count, COALESCE(SUM(t.total_item), 0) AS items_sold, COALESCE(SUM(t.total_amount), 0) AS total_revenue
+        "SELECT COUNT(*) AS transaction_count, COALESCE(SUM(" . trxNetTotalItem('t') . "), 0) AS items_sold, COALESCE(SUM(t.total_amount), 0) AS total_revenue
          FROM {$schema}.transaction t WHERE $whereSql",
         $args
     )->fetch_assoc();
@@ -92,7 +93,8 @@ function getPosHistory($conn, $schema, $params, $decoded){
 
         $detailByTrx = [];
         $detailRows = DB::query(
-            "SELECT d.transaction_id, d.menu_id, m.menu_name, d.package_id, p.package_name, d.line_no, d.quantity, d.subtotal, d.discount_amount, d.sugar_level, d.ice_level
+            "SELECT d.detail_id, d.transaction_id, d.menu_id, m.menu_name, d.package_id, p.package_name, d.line_no, d.quantity, d.subtotal, d.discount_amount, d.sugar_level, d.ice_level,
+                    COALESCE((SELECT SUM(ri.quantity) FROM {$schema}.transaction_refund_item ri WHERE ri.detail_id = d.detail_id), 0) AS refunded
              FROM {$schema}.transaction_detail d
              LEFT JOIN {$schema}.menu m ON m.menu_id = d.menu_id
              LEFT JOIN {$schema}.package p ON p.package_id = d.package_id
@@ -118,6 +120,12 @@ function getPosHistory($conn, $schema, $params, $decoded){
                 'amount'         => (int)$row['amount'],
                 'reference_no'   => $row['reference_no'],
             ];
+        }
+
+        // Refund money per sale, so the list can show "sudah di-refund" and how much is still refundable.
+        $refundedByTrx = [];
+        foreach (DB::query("SELECT transaction_id, SUM(amount) AS amount FROM {$schema}.transaction_refund WHERE transaction_id IN ($in) GROUP BY transaction_id", $ids) as $row) {
+            $refundedByTrx[$row['transaction_id']] = (int)$row['amount'];
         }
 
         $promoByTrx = [];
@@ -158,6 +166,12 @@ function getPosHistory($conn, $schema, $params, $decoded){
             $stmtDone->close();
         }
 
+        // Cups given back by item refunds, per sale (total_item is what was sold).
+        $itemsRefundedByTrx = array_fill_keys($ids, 0);
+        foreach (DB::query("SELECT transaction_id, SUM(quantity) AS q FROM {$schema}.transaction_refund_item WHERE transaction_id IN ($in) GROUP BY transaction_id", $ids) as $row) {
+            $itemsRefundedByTrx[$row['transaction_id']] = (int)$row['q'];
+        }
+
         foreach ($pageRows as $row) {
             $id = $row['transaction_id'];
             $isBundle = ($row['source'] ?? null) === 'bundle'
@@ -169,7 +183,8 @@ function getPosHistory($conn, $schema, $params, $decoded){
                 'transaction_date' => $row['transaction_date'],
                 'created_at'       => $row['created_at'],
                 'queue_number'     => $row['queue_number'] !== null ? (int)$row['queue_number'] : null,
-                'total_item'       => (int)$row['total_item'],
+                'total_item'       => (int)$row['total_item'] - $itemsRefundedByTrx[$id],
+                'refunded_amount'  => $refundedByTrx[$id] ?? 0,
                 'gross_amount'     => $totalAmount + $discount,
                 'discount_amount'  => $discount,
                 'total_amount'     => $totalAmount,

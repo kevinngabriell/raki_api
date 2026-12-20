@@ -62,7 +62,7 @@ function accessCompanyIds(mysqli $conn, object $decoded): array {
 function requireCompanyAccess(mysqli $conn, object $decoded, ?string $companyId): string {
     $companyId = trim((string)$companyId);
     if ($companyId === '') {
-        jsonResponse(400, 'company_id wajib diisi');
+        jsonResponse(422, 'company_id wajib diisi');
     }
     if (!in_array($companyId, accessCompanyIds($conn, $decoded), true)) {
         jsonResponse(403, 'Kamu tidak punya akses ke outlet ini');
@@ -82,7 +82,7 @@ function requireOwnOrManagedUser(mysqli $conn, object $decoded, ?string $company
     $username   = trim((string)$username) !== '' ? trim((string)$username) : $ownUser;
 
     if ($companyId === '' || $username === '') {
-        jsonResponse(400, 'company_id and username are required');
+        jsonResponse(422, 'company_id and username are required');
     }
     if ($companyId === $ownCompany && $username === $ownUser) {
         return [$companyId, $username];
@@ -160,7 +160,7 @@ function accessParseCompanyIds(mysqli $conn, object $decoded, $raw): array {
         return [];
     }
     if (!is_array($raw)) {
-        jsonResponse(400, 'company_ids must be an array');
+        jsonResponse(422, 'company_ids must be an array');
     }
     $ids = array_values(array_unique(array_map('strval', $raw)));
     $core = MOVIRA_CORE_SCHEMA;
@@ -173,7 +173,7 @@ function accessParseCompanyIds(mysqli $conn, object $decoded, $raw): array {
     $found = (int)$stmt->get_result()->fetch_row()[0];
     $stmt->close();
     if ($found !== count($ids)) {
-        jsonResponse(400, 'Satu atau lebih outlet tidak ditemukan');
+        jsonResponse(422, 'Satu atau lebih outlet tidak ditemukan');
     }
     return $ids;
 }
@@ -184,11 +184,11 @@ function accessParseChannels($raw): ?string {
         return null;
     }
     if (!is_array($raw)) {
-        jsonResponse(400, 'channels must be an array');
+        jsonResponse(422, 'channels must be an array');
     }
     $valid = array_values(array_intersect(['outlet', 'abang'], $raw));
     if (!$valid) {
-        jsonResponse(400, 'channels must contain outlet and/or abang');
+        jsonResponse(422, 'channels must contain outlet and/or abang');
     }
     return count($valid) === 2 ? null : $valid[0];
 }

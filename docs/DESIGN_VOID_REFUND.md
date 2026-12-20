@@ -1,6 +1,8 @@
 # Rancangan: void dan refund transaksi (B4, A2-029, D2-033)
 
-Status: **rancangan, belum ada kode.** Keputusan 2026-12-20: tulis dokumen dulu. Dokumen ini perlu disetujui pemilik sebelum migrasi dan kode dibuat, karena menyentuh laporan, setoran, bonus, dan poin.
+Status (2026-12-20, malam): **disetujui, dikodekan, dan lolos tes di `raki_dev`; belum di-deploy ke produksi (jalankan migrasi 019 dan 021 dulu).** Keputusan pemilik: refund tunai mengurangi kas setoran pada hari refund; batas refund 7 hari; poin menyusul setelah B8; sisanya sesuai usulan.
+
+Yang sudah ada: migrasi `019_transaction_void_refund.sql` dan `021_transaction_refund_item.sql` (jalankan keduanya dulu), filter `status = 'completed'` di query laporan, `transaction/void.php`, `transaction/refund.php`, status dan refund di `GET /transaction/index.php`, refund per item yang mengembalikan cup bonus dan stok (`trxNetQty`), pengurangan uang refund di laporan (dashboard, statistik, mingguan, ringkasan harian, finance, setoran), serta tombol Batalkan dan Refund di dashboard (`RefundSaleModal`). Belum: penarikan poin (B8) dan langkah 4 (batasi `DELETE` ke Owner dengan alasan wajib). Laporan harga per menu (`menu_revenue`) dikurangi proporsional dengan jumlah cup yang di-refund, bukan jumlah uang refund.
 
 ## Masalah hari ini
 

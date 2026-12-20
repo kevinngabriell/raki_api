@@ -28,25 +28,25 @@ try {
 
     $input = json_decode(file_get_contents('php://input'), true);
     if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
-        jsonResponse(400, 'Invalid JSON body');
+        jsonResponse(422, 'Invalid JSON body');
     }
 
     $companyId = $input['company_id'] ?? $decoded->company_id ?? null;
     if (!is_string($companyId) || $companyId === '') {
-        jsonResponse(400, 'company_id is required (not found in payload or token).');
+        jsonResponse(422, 'company_id is required (not found in payload or token).');
     }
     if ($companyId !== ($decoded->company_id ?? null)) {
         requireCompanyAccess($conn, $decoded, $companyId);
     }
     $code = voucherNormalizeCode($input['code'] ?? '');
     if ($code === '') {
-        jsonResponse(400, 'code is required');
+        jsonResponse(422, 'code is required');
     }
     $channel = in_array($input['channel'] ?? null, ['outlet', 'abang'], true) ? $input['channel'] : null;
 
     $parsed = promoParseCartLines($input['items'] ?? null);
     if (isset($parsed['error'])) {
-        jsonResponse(400, $parsed['error']);
+        jsonResponse(422, $parsed['error']);
     }
 
     $roleName = promoResolveRoleName($conn, $decoded->role ?? null);

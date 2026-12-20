@@ -16,7 +16,7 @@ try {
 
     $input = json_decode(file_get_contents('php://input'), true);
     $ids = is_array($input) ? ($input['category_ids'] ?? null) : null;
-    if (!is_array($ids) || !$ids) jsonResponse(400, 'category_ids (array) is required');
+    if (!is_array($ids) || !$ids) jsonResponse(422, 'category_ids (array) is required');
     $ids = array_values(array_unique(array_map('strval', $ids)));
 
     // The list must be exactly the existing categories, so no category is left without a place.
@@ -24,7 +24,7 @@ try {
     sort($existing);
     $sent = $ids;
     sort($sent);
-    if ($existing !== $sent) jsonResponse(400, 'category_ids harus berisi semua kategori, tanpa duplikat');
+    if ($existing !== $sent) jsonResponse(422, 'category_ids harus berisi semua kategori, tanpa duplikat');
 
     $conn->begin_transaction();
     try {

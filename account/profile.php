@@ -98,14 +98,14 @@ function profilePhoneOtpRequest(mysqli $conn, array $current, string $newPhone):
     ];
 }
 
-/** Answers 400/429 unless $otp is the live code that was sent to $newPhone for this user. Burns the code on success. */
+/** Answers 422/429 unless $otp is the live code that was sent to $newPhone for this user. Burns the code on success. */
 function profilePhoneOtpVerify(mysqli $conn, array $current, string $newPhone, string $otp): void
 {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $purpose    = PROFILE_PHONE_OTP_PURPOSE;
     $identifier = '+' . $newPhone;
     $identity   = (string)($current['identity_id'] ?? '');
-    $wrong      = static fn() => jsonResponse(400, 'Kode OTP nomor HP salah atau sudah kedaluwarsa');
+    $wrong      = static fn() => jsonResponse(422, 'Kode OTP nomor HP salah atau sudah kedaluwarsa');
 
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('profile_phone_verify_user', (string)$current['username']), 10, 900));
 
@@ -211,14 +211,14 @@ function updateUserProfile($conn, $decoded, $input) {
 
     $validated = accountValidateProfileUpdate($input, $current);
     if (isset($validated['error'])) {
-        jsonResponse(400, $validated['error']);
+        jsonResponse(422, $validated['error']);
     }
     $changes = $validated['changes'];
 
     if ($validated['needs_password']) {
         $password = is_array($input) ? ($input['current_password'] ?? '') : '';
         if (!is_string($password) || $password === '') {
-            jsonResponse(400, 'Password saat ini wajib diisi untuk mengubah username, email, atau nomor HP.');
+            jsonResponse(422, 'Password saat ini wajib diisi untuk mengubah username, email, atau nomor HP.');
         }
         // A1-004: current_password is a password oracle (403 vs 200): lock it out like login.
         $pwKey = RateLimiter::key('profile_pw', $tokenUsername);

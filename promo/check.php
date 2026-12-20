@@ -31,13 +31,13 @@ try {
 
     $input = json_decode(file_get_contents('php://input'), true);
     if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
-        jsonResponse(400, 'Invalid JSON body');
+        jsonResponse(422, 'Invalid JSON body');
     }
 
     // Same resolution order as createTransaction(): payload first, then the token.
     $companyId = $input['company_id'] ?? $decoded->company_id ?? null;
     if (!is_string($companyId) || $companyId === '') {
-        jsonResponse(400, 'company_id is required (not found in payload or token).');
+        jsonResponse(422, 'company_id is required (not found in payload or token).');
     }
 
     if ($companyId !== ($decoded->company_id ?? null)) {
@@ -46,7 +46,7 @@ try {
 
     $parsed = promoParseCartLines($input['items'] ?? null);
     if (isset($parsed['error'])) {
-        jsonResponse(400, $parsed['error']);
+        jsonResponse(422, $parsed['error']);
     }
 
     $roleName = promoResolveRoleName($conn, $decoded->role ?? null);

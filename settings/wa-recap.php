@@ -33,15 +33,15 @@ try {
 
         case 'PUT':
             $in = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($in)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($in)) jsonResponse(422, 'Invalid JSON body');
             $companyId = requireCompanyAccess($conn, $decoded, $in['company_id'] ?? null);
             $enabled = filter_var($in['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
             $time = (string)($in['send_time'] ?? '21:00');
-            if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $time)) jsonResponse(400, 'send_time harus berformat HH:MM');
+            if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $time)) jsonResponse(422, 'send_time harus berformat HH:MM');
             $dest = null;
             if (isset($in['destination']) && trim((string)$in['destination']) !== '') {
                 $dest = waRecapDigits($in['destination']);
-                if ($dest === null) jsonResponse(400, 'Nomor WhatsApp tidak valid. Gunakan nomor Indonesia (62…).');
+                if ($dest === null) jsonResponse(422, 'Nomor WhatsApp tidak valid. Gunakan nomor Indonesia (62…).');
             }
             $by = $decoded->username;
             $stmt = $conn->prepare("INSERT INTO {$schema}.wa_recap_setting (company_id, enabled, send_time, destination, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, NOW())
@@ -53,12 +53,12 @@ try {
             break;
 
         case 'POST':
-            if (($_GET['action'] ?? '') !== 'send') jsonResponse(400, 'action must be send');
+            if (($_GET['action'] ?? '') !== 'send') jsonResponse(422, 'action must be send');
             $in = json_decode(file_get_contents('php://input'), true) ?: [];
             $companyId = requireCompanyAccess($conn, $decoded, $in['company_id'] ?? ($_GET['company_id'] ?? null));
             $date = $in['date'] ?? date('Y-m-d');
             $d = DateTime::createFromFormat('Y-m-d', (string)$date);
-            if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(400, 'date harus berformat YYYY-MM-DD');
+            if (!$d || $d->format('Y-m-d') !== $date) jsonResponse(422, 'date harus berformat YYYY-MM-DD');
 
             $stmt = $conn->prepare("SELECT destination FROM {$schema}.wa_recap_setting WHERE company_id = ?");
             $stmt->bind_param('s', $companyId);

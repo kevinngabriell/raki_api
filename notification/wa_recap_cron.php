@@ -9,9 +9,7 @@ if (php_sapi_name() !== 'cli') {
     header('Content-Type: application/json');
     requireCronSecret(); // A1-033
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        http_response_code(405);
-        echo json_encode(['status_code' => 405, 'status_message' => 'Method not allowed. Use GET.']);
-        exit;
+        jsonResponse(405, 'Method not allowed. Use GET.');
     }
 }
 
@@ -49,5 +47,9 @@ foreach ($due as $d) {
     }
 }
 
-$out = ['status_code' => 200, 'status_message' => 'WA recap cron done', 'data' => ['sent' => $sent, 'failed' => $failed]];
-echo php_sapi_name() === 'cli' ? json_encode($out) . "\n" : json_encode($out);
+$out = ['sent' => $sent, 'failed' => $failed];
+if (php_sapi_name() === 'cli') {
+    echo json_encode(['success' => true, 'message' => 'WA recap cron done', 'data' => $out]) . "\n";
+} else {
+    jsonResponse(200, 'WA recap cron done', $out);
+}

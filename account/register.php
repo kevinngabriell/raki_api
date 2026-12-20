@@ -61,14 +61,14 @@ function register($conn, array $input){
     if (isset($validated['error'])) {
         logApiError($conn, [
             'error_level'   => 'warning',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/account/register.php',
             'method'        => 'POST',
             'error_message' => $validated['error'],
             'user_identifier' => is_string($input['username'] ?? null) ? $input['username'] : null,
             'company_id'      => null,
         ]);
-        jsonResponse(400, $validated['error']);
+        jsonResponse(422, $validated['error']);
     }
     $data = $validated['data'];
     $username = $data['username'];
@@ -130,7 +130,7 @@ function registerCreateAccount($conn, array $data, array $variants, string $appI
     if ($data['account_type'] === ACCOUNT_TYPE_ABANG) {
         $companyId = accountFindCompanyByCode($conn, $appId, $data['company_code']);
         if ($companyId === null || $companyId === false) {
-            jsonResponse(400, 'Kode perusahaan tidak valid atau sudah tidak aktif. Minta kode terbaru ke owner outlet kamu.');
+            jsonResponse(422, 'Kode perusahaan tidak valid atau sudah tidak aktif. Minta kode terbaru ke owner outlet kamu.');
         }
     }
 

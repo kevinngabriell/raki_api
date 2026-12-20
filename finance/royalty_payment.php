@@ -7,6 +7,7 @@ require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
+require_once '../transaction/lib.php';
 require_once 'lib.php';
 
 $decoded = requireAuth();
@@ -18,18 +19,18 @@ try {
     switch ($_SERVER['REQUEST_METHOD']) {
         case 'POST':
             $in = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($in)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($in)) jsonResponse(422, 'Invalid JSON body');
             $companyId = trim((string)($in['company_id'] ?? ''));
-            if ($companyId === '' || !accessCompanyIsMitra($conn, $companyId)) jsonResponse(400, 'company_id harus outlet Mitra');
+            if ($companyId === '' || !accessCompanyIsMitra($conn, $companyId)) jsonResponse(422, 'company_id harus outlet Mitra');
             $month = (string)($in['month'] ?? '');
-            if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) jsonResponse(400, 'month harus berformat YYYY-MM');
-            if (!isset($in['amount']) || !is_numeric($in['amount']) || (int)$in['amount'] <= 0) jsonResponse(400, 'amount harus lebih dari 0');
+            if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month)) jsonResponse(422, 'month harus berformat YYYY-MM');
+            if (!isset($in['amount']) || !is_numeric($in['amount']) || (int)$in['amount'] <= 0) jsonResponse(422, 'amount harus lebih dari 0');
             $amount = (int)$in['amount'];
             $paidOn = (string)($in['paid_on'] ?? date('Y-m-d'));
             $d = DateTime::createFromFormat('Y-m-d', $paidOn);
-            if (!$d || $d->format('Y-m-d') !== $paidOn) jsonResponse(400, 'paid_on harus berformat YYYY-MM-DD');
+            if (!$d || $d->format('Y-m-d') !== $paidOn) jsonResponse(422, 'paid_on harus berformat YYYY-MM-DD');
             $method = (string)($in['method'] ?? '');
-            if (!in_array($method, ['tunai', 'transfer'], true)) jsonResponse(400, 'method must be tunai or transfer');
+            if (!in_array($method, ['tunai', 'transfer'], true)) jsonResponse(422, 'method must be tunai or transfer');
 
             // What the Mitra owes for that whole month.
             $stmt = $conn->prepare("SELECT type, percent, fixed FROM {$schema}.finance_royalty_rule WHERE company_id = ?");
@@ -40,11 +41,12 @@ try {
             if (!$rule) jsonResponse(409, 'Atur aturan royalti outlet ini dulu', ['reason' => 'no_rule']);
             $first = $month . '-01';
             $last = $month . '-' . financeDaysInMonth($month);
-            $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) FROM {$schema}.transaction WHERE company_id = ? AND transaction_date BETWEEN ? AND ?");
+            $stmt = $conn->prepare("SELECT COALESCE(SUM(total_amount), 0) FROM {$schema}.transaction WHERE company_id = ? AND status = 'completed' AND transaction_date BETWEEN ? AND ?");
             $stmt->bind_param('sss', $companyId, $first, $last);
             $stmt->execute();
-            $owed = financeRoyalty($rule, (int)$stmt->get_result()->fetch_row()[0], $first, $last);
+            $omzetMonth = (int)$stmt->get_result()->fetch_row()[0];
             $stmt->close();
+            $owed = financeRoyalty($rule, max(0, $omzetMonth - transactionRefundedTotal($conn, $schema, $companyId, $first, $last)), $first, $last);
 
             // A named lock per outlet and month: "SUM(...) FOR UPDATE" locks nothing when there is no payment yet, so two first payments
             // could both pass the check (A3-030).
@@ -89,7 +91,7 @@ try {
 
         case 'DELETE':
             $id = trim((string)($_GET['payment_id'] ?? ''));
-            if ($id === '') jsonResponse(400, 'payment_id wajib diisi');
+            if ($id === '') jsonResponse(422, 'payment_id wajib diisi');
             // Whose payment is it? Only somebody with access to that outlet may remove it, and what was removed is kept in the audit log (A3-030).
             $stmt = $conn->prepare("SELECT company_id, period, amount, paid_on, method, recorded_by FROM {$schema}.finance_royalty_payment WHERE payment_id = ?");
             $stmt->bind_param('s', $id);

@@ -10,14 +10,14 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
     if (!isset($input['supplier_name']) || !isset($input['contact_person'])) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/supply/supplier.php',
             'method'        => 'POST',
             'error_message' => 'Missing required fields (supplier_name and contact_person)',
             'user_identifier' => $token_username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'Missing required fields (supplier_name and contact_person)');
+        jsonResponse(422, 'Missing required fields (supplier_name and contact_person)');
     }
 
     $supplier_name = $input['supplier_name'];
@@ -36,14 +36,14 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
         $check_stmt->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/supply/supplier.php',
             'method'        => 'POST',
             'error_message' => 'Supplier data has already exists in database',
             'user_identifier' => $token_username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'Supplier data has already exists in database');
+        jsonResponse(422, 'Supplier data has already exists in database');
     }
     $check_stmt->close();
 
@@ -154,7 +154,7 @@ function getDetailSupplier($conn, $schema, $supplier_id, $company_id){
 
 function updateSupplier($conn, $schema, $input, $company_id){
     if (!isset($input['supplier_id'])) {
-        jsonResponse(400, 'Missing required fields (supplier_id)');
+        jsonResponse(422, 'Missing required fields (supplier_id)');
     }
 
     $supplier_id = $input['supplier_id'];
@@ -206,7 +206,7 @@ function updateSupplier($conn, $schema, $input, $company_id){
     }
 
     if (empty($setFields)) {
-        jsonResponse(400, 'No fields provided for update');
+        jsonResponse(422, 'No fields provided for update');
     }
 
     $setClause = implode(', ', $setFields);
@@ -236,7 +236,7 @@ function updateSupplier($conn, $schema, $input, $company_id){
 
 function deleteSupplier($conn, $schema, $supplier_id, $company_id){
     if ($supplier_id === null || $supplier_id === '') {
-        jsonResponse(400, 'Missing required fields (supplier_id)');
+        jsonResponse(422, 'Missing required fields (supplier_id)');
     }
 
     $check_stmt = $conn->prepare("SELECT supplier_id FROM {$schema}.supplier WHERE supplier_id = ? AND company_id = ?");

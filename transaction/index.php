@@ -12,10 +12,11 @@ require_once '../voucher/engine.php';
 require_once '../setoran/lib.php';
 
 require_once __DIR__ . '/create-transaction.php';
+require_once __DIR__ . '/lib.php';
 
 function getDetailTransaction($conn, $schema, $trx_id, $username, object $decoded){
     if (!$trx_id) {
-        jsonResponse(400, 'trx_id is required');
+        jsonResponse(422, 'trx_id is required');
     }
 
     // A2-001: only a transaction of an outlet the caller may access; staff (not Owner/Mitra) only their own sales.
@@ -33,7 +34,7 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
         $scopeParams[] = (string)$decoded->username;
     }
 
-    $sql = "SELECT t.transaction_id, t.company_id, t.transaction_date, t.total_amount, t.created_at, t.created_by, t.updated_at, t.updated_by, t.queue_number, td.detail_id, td.menu_id, m.menu_name, td.package_id, p.package_name, td.quantity, td.subtotal, td.sugar_level, td.ice_level, t.total_item, tp.payment_id, tp.payment_method, tp.amount, tp.reference_no FROM {$schema}.transaction t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id LEFT JOIN {$schema}.menu m ON m.menu_id = td.menu_id LEFT JOIN {$schema}.package p ON p.package_id = td.package_id LEFT JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id WHERE t.transaction_id = ?" . $scopeSql;
+    $sql = "SELECT t.transaction_id, t.company_id, t.transaction_date, t.total_amount, t.created_at, t.created_by, t.updated_at, t.updated_by, t.queue_number, td.detail_id, td.menu_id, m.menu_name, td.package_id, p.package_name, td.quantity, td.subtotal, td.sugar_level, td.ice_level, t.total_item, t.status, t.voided_at, t.voided_by, t.void_reason, tp.payment_id, tp.payment_method, tp.amount, tp.reference_no FROM {$schema}.transaction t JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id LEFT JOIN {$schema}.menu m ON m.menu_id = td.menu_id LEFT JOIN {$schema}.package p ON p.package_id = td.package_id LEFT JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id WHERE t.transaction_id = ?" . $scopeSql;
 
     $stmt = $conn->prepare($sql);
     if (!$stmt) {
@@ -99,6 +100,10 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
                 'updated_at' => $row['updated_at'],
                 'updated_by' => $row['updated_by'],
                 'queue_number' => $row['queue_number'] !== null ? (int)$row['queue_number'] : null,
+                'status' => $row['status'],
+                'voided_at' => $row['voided_at'],
+                'voided_by' => $row['voided_by'],
+                'void_reason' => $row['void_reason'],
             ];
         }
 
@@ -130,14 +135,26 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
         }
     }
 
+    $stmtRf = $conn->prepare("SELECT refund_id, refund_date, amount, method, reason, items, created_by, created_at FROM {$schema}.transaction_refund WHERE transaction_id = ? ORDER BY created_at");
+    $stmtRf->bind_param('s', $trx_id);
+    $stmtRf->execute();
+    $refunds = $stmtRf->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmtRf->close();
+    foreach ($refunds as &$rf) {
+        $rf['amount'] = (int)$rf['amount'];
+        $rf['items'] = $rf['items'] !== null ? json_decode($rf['items'], true) : null;
+    }
+    unset($rf);
+
     jsonResponse(200, 'Transaction detail fetched', [
         'transaction' => $header,
         'items' => $items,
-        'payments' => $payments
+        'payments' => $payments,
+        'refunds' => $refunds,
     ]);
 }
 
-function getAllTransaction($conn, $schema, $company_id = null, $username = null, $page = 1, $limit = 10){
+function getAllTransaction($conn, $schema, $company_id = null, $username = null, $page = 1, $limit = 10, $status = 'completed'){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $page = (int)$page;
     $limit = pageLimit($limit);
@@ -150,13 +167,16 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     // company yang ingin di-exclude ketika tidak ada filter company_id
     $excludedCompanyId = ACCESS_DEV_COMPANY_ID;
 
+    // ?status=completed (default) | voided | all. Whitelisted: the value goes into the SQL text.
+    $statusSql = match ((string)$status) { 'voided' => " AND t.status = 'voided'", 'all' => '', default => " AND t.status = 'completed'" };
+
     // Apakah ada filter company_id?
     $hasCompanyFilter = !empty($company_id);
     $hasUsernameFilter = !empty($username);
 
     // --- Hitung total data untuk pagination ---
     if ($hasCompanyFilter && $hasUsernameFilter) {
-        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id = ?  AND t.created_by = ?";
+        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id = ?  AND t.created_by = ?{$statusSql}";
         $stmtCount = $conn->prepare($countSql);
         if (!$stmtCount) {
             logApiError($conn, [
@@ -173,7 +193,7 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $stmtCount->bind_param('ss', $company_id, $username);
 
     } else if ($hasCompanyFilter) {
-        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id = ?";
+        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id = ?{$statusSql}";
         $stmtCount = $conn->prepare($countSql);
 
         if (!$stmtCount) {
@@ -192,7 +212,7 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $stmtCount->bind_param('s', $company_id);
 
     } else if ($hasUsernameFilter) {
-        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.created_by = ?";
+        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.created_by = ?{$statusSql}";
         $stmtCount = $conn->prepare($countSql);
 
         if (!$stmtCount) {
@@ -211,7 +231,7 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $stmtCount->bind_param('s', $username);
 
     } else {
-        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id <> ?";
+        $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id <> ?{$statusSql}";
         $stmtCount = $conn->prepare($countSql);
 
         if (!$stmtCount) {
@@ -248,16 +268,16 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     $total = (int)($totalRow['total'] ?? 0);
 
     // --- Query data transaksi + nama company ---
-    $baseSelect = "SELECT t.transaction_id, t.company_id, t.transaction_date, t.total_amount, t.created_at, t.created_by, t.updated_at, t.updated_by, t.total_item, ac.company_name FROM {$schema}.transaction t LEFT JOIN {$coreSchema}.app_company ac ON ac.company_id = t.company_id";
+    $baseSelect = "SELECT t.transaction_id, t.company_id, t.transaction_date, t.total_amount, t.created_at, t.created_by, t.updated_at, t.updated_by, t.total_item, t.status, t.void_reason, ac.company_name FROM {$schema}.transaction t LEFT JOIN {$coreSchema}.app_company ac ON ac.company_id = t.company_id";
 
     if ($hasCompanyFilter && $hasUsernameFilter) {
-        $sql = $baseSelect . " WHERE t.company_id = ? AND t.created_by = ? ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
+        $sql = $baseSelect . " WHERE t.company_id = ? AND t.created_by = ?{$statusSql} ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
     } else if ($hasCompanyFilter) {
-        $sql = $baseSelect . " WHERE t.company_id = ? ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
+        $sql = $baseSelect . " WHERE t.company_id = ?{$statusSql} ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
     } else if ($hasUsernameFilter) {
-        $sql = $baseSelect . " WHERE t.created_by = ? ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
+        $sql = $baseSelect . " WHERE t.created_by = ?{$statusSql} ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
     } else {
-        $sql = $baseSelect . " WHERE t.company_id <> ? ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
+        $sql = $baseSelect . " WHERE t.company_id <> ?{$statusSql} ORDER BY t.transaction_date DESC, t.created_at DESC LIMIT ?, ?";
     }
 
     $stmt = $conn->prepare($sql);
@@ -317,54 +337,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     jsonResponse(200, 'Success', $response);
 }
 
-// The transaction row if the caller may change it: same company as the token (legacy rule) or one of an Owner's outlets.
-function loadEditableTransaction($conn, $schema, $transaction_id, object $decoded): array {
-    if ($transaction_id === null || $transaction_id === '') {
-        jsonResponse(400, 'Missing required fields (transaction_id)');
-    }
-    $stmt = $conn->prepare("SELECT * FROM {$schema}.transaction WHERE transaction_id = ? LIMIT 1");
-    $stmt->bind_param('s', $transaction_id);
-    $stmt->execute();
-    $trx = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-    if (!$trx) {
-        jsonResponse(404, 'Transaction not found');
-    }
-    $own = $decoded->company_id ?? null;
-    if ($trx['company_id'] !== $own && !in_array($trx['company_id'], accessCompanyIds($conn, $decoded), true)) {
-        jsonResponse(403, 'You do not have permission to change this transaction');
-    }
-    return $trx;
-}
-
-/**
- * Full picture of a transaction (header, lines, payments, promos, voucher usage) as JSON, for the audit trail.
- */
-function transactionSnapshot($conn, $schema, string $transaction_id): string {
-    $snap = [];
-    foreach (['transaction' => 'transaction', 'details' => 'transaction_detail', 'payments' => 'transaction_payment', 'promos' => 'transaction_promo', 'vouchers' => 'voucher_usage'] as $key => $table) {
-        $stmt = $conn->prepare("SELECT * FROM {$schema}.$table WHERE transaction_id = ?");
-        $stmt->bind_param('s', $transaction_id);
-        $stmt->execute();
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-        $stmt->close();
-        $snap[$key] = $key === 'transaction' ? ($rows[0] ?? null) : $rows;
-    }
-    return json_encode($snap, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-}
-
-/** Who did what to which sale, with the data as it was (A2-002 / A2-029). Throws when it cannot be written. */
-function writeTransactionAudit($conn, $schema, array $trx, string $action, object $decoded, ?string $reason, string $snapshot): void {
-    $stmt = $conn->prepare("INSERT INTO {$schema}.transaction_audit (transaction_id, company_id, action, actor, actor_role, reason, total_amount, snapshot, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())");
-    $actor = (string)$decoded->username;
-    $role  = (string)($decoded->role ?? '');
-    $reason = $reason !== null ? mb_substr(trim($reason), 0, 255) : null;
-    $total = (int)($trx['total_amount'] ?? 0);
-    $stmt->bind_param('ssssssis', $trx['transaction_id'], $trx['company_id'], $action, $actor, $role, $reason, $total, $snapshot);
-    $stmt->execute();
-    $stmt->close();
-}
-
 function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $reason = null){
     $trx = loadEditableTransaction($conn, $schema, $transaction_id, $decoded);
 
@@ -380,7 +352,7 @@ function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $r
         $stmt->execute();
         $stmt->close();
 
-        foreach (['transaction_detail', 'transaction_payment', 'transaction_promo', 'voucher_usage', 'setoran_qris_flag', 'transaction'] as $table) {
+        foreach (['transaction_detail', 'transaction_payment', 'transaction_promo', 'voucher_usage', 'setoran_qris_flag', 'transaction_refund_item', 'transaction_refund', 'transaction'] as $table) {
             $stmt = $conn->prepare("DELETE FROM {$schema}.$table WHERE transaction_id = ?");
             $stmt->bind_param('s', $transaction_id);
             $stmt->execute();
@@ -422,7 +394,7 @@ try {
         case 'POST':
             $input = json_decode(file_get_contents('php://input'), true);
             if (json_last_error() !== JSON_ERROR_NONE) {
-                jsonResponse(400, 'Invalid JSON body');
+                jsonResponse(422, 'Invalid JSON body');
             }
             createTransaction($conn, $schema, $input, $token_username, $decoded->role ?? null, $token_company);
             break;
@@ -447,7 +419,7 @@ try {
                 } elseif (!accessIsOwner($decoded)) {
                     $company_id = (string)$token_company;
                 }
-                getAllTransaction($conn, $schema, $company_id, $username, $page, $limit);
+                getAllTransaction($conn, $schema, $company_id, $username, $page, $limit, $_GET['status'] ?? 'completed');
             }
             break;
         case 'DELETE':
@@ -460,9 +432,20 @@ try {
             requireManager($decoded);
             $input = json_decode(file_get_contents('php://input'), true);
             if (json_last_error() !== JSON_ERROR_NONE || !is_array($input)) {
-                jsonResponse(400, 'Invalid JSON body');
+                jsonResponse(422, 'Invalid JSON body');
             }
             $existing = loadEditableTransaction($conn, $schema, $input['transaction_id'] ?? null, $decoded);
+            if (($existing['status'] ?? 'completed') === 'voided') {
+                jsonResponse(409, 'Transaksi yang sudah dibatalkan tidak bisa diedit.', ['reason' => 'voided']);
+            }
+            $stmtRf = $conn->prepare("SELECT COUNT(*) FROM {$schema}.transaction_refund WHERE transaction_id = ?");
+            $stmtRf->bind_param('s', $existing['transaction_id']);
+            $stmtRf->execute();
+            $hasRefund = (int)$stmtRf->get_result()->fetch_row()[0] > 0;
+            $stmtRf->close();
+            if ($hasRefund) {
+                jsonResponse(409, 'Transaksi yang sudah di-refund tidak bisa diedit.', ['reason' => 'has_refund']);
+            }
             if (!empty($existing['voucher_id'])) {
                 jsonResponse(409, 'Transaksi dengan voucher tidak bisa diedit. Hapus lalu catat ulang.', ['reason' => 'has_voucher']);
             }

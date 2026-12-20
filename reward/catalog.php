@@ -86,7 +86,7 @@ function createCatalog($conn, $schema, $input, $username, $company_id) {
     $required = ['reward_name', 'point_cost'];
     foreach ($required as $f) {
         if (!isset($input[$f]) || $input[$f] === '') {
-            jsonResponse(400, "$f is required");
+            jsonResponse(422, "$f is required");
         }
     }
 
@@ -99,8 +99,8 @@ function createCatalog($conn, $schema, $input, $username, $company_id) {
     $valid_from  = isset($input['valid_from'])  && $input['valid_from']  !== '' ? $input['valid_from']  : null;
     $valid_until = isset($input['valid_until']) && $input['valid_until'] !== '' ? $input['valid_until'] : null;
 
-    if ($point_cost <= 0) jsonResponse(400, 'point_cost must be greater than 0');
-    if (!in_array($is_active, [0, 1])) jsonResponse(400, 'is_active must be 0 or 1');
+    if ($point_cost <= 0) jsonResponse(422, 'point_cost must be greater than 0');
+    if (!in_array($is_active, [0, 1])) jsonResponse(422, 'is_active must be 0 or 1');
 
     $reward_id = 'reward' . bin2hex(random_bytes(8));
     $now       = getCurrentDateTimeJakarta();
@@ -137,7 +137,7 @@ function createCatalog($conn, $schema, $input, $username, $company_id) {
 
 function updateCatalog($conn, $schema, $input, $username, $company_id) {
     $reward_id = $input['reward_id'] ?? null;
-    if (!$reward_id) jsonResponse(400, 'reward_id is required');
+    if (!$reward_id) jsonResponse(422, 'reward_id is required');
 
     $checkStmt = $conn->prepare(
         "SELECT reward_id FROM {$schema}.reward_catalog
@@ -169,7 +169,7 @@ function updateCatalog($conn, $schema, $input, $username, $company_id) {
     }
     if (isset($input['point_cost'])) {
         $pc = (int)$input['point_cost'];
-        if ($pc <= 0) jsonResponse(400, 'point_cost must be greater than 0');
+        if ($pc <= 0) jsonResponse(422, 'point_cost must be greater than 0');
         $setParts[] = "point_cost = ?";
         $types .= 'i';
         $values[] = $pc;
@@ -186,7 +186,7 @@ function updateCatalog($conn, $schema, $input, $username, $company_id) {
     }
     if (isset($input['is_active'])) {
         $ia = (int)$input['is_active'];
-        if (!in_array($ia, [0, 1])) jsonResponse(400, 'is_active must be 0 or 1');
+        if (!in_array($ia, [0, 1])) jsonResponse(422, 'is_active must be 0 or 1');
         $setParts[] = "is_active = ?";
         $types .= 'i';
         $values[] = $ia;
@@ -202,7 +202,7 @@ function updateCatalog($conn, $schema, $input, $username, $company_id) {
         $values[] = $input['valid_until'] !== '' ? $input['valid_until'] : null;
     }
 
-    if (empty($setParts)) jsonResponse(400, 'No fields provided for update');
+    if (empty($setParts)) jsonResponse(422, 'No fields provided for update');
 
     $setParts[] = "updated_by = ?";
     $types .= 's';
@@ -228,7 +228,7 @@ function updateCatalog($conn, $schema, $input, $username, $company_id) {
 }
 
 function deleteCatalog($conn, $schema, $reward_id, $company_id) {
-    if (!$reward_id) jsonResponse(400, 'reward_id is required');
+    if (!$reward_id) jsonResponse(422, 'reward_id is required');
 
     $checkStmt = $conn->prepare(
         "SELECT reward_id FROM {$schema}.reward_catalog

@@ -10,14 +10,14 @@ function getNextQueueNumber($conn, $schema, $company_id, $username){
     if (!$company_id || trim($company_id) === '') {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/pos/queue-next.php',
             'method'        => 'POST',
             'error_message' => 'company_id is required',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'company_id is required');
+        jsonResponse(422, 'company_id is required');
     }
 
     // Atomic per-day increment: the (company_id, queue_date) primary key means today's
@@ -56,7 +56,7 @@ try {
         case 'POST':
             $input = json_decode(file_get_contents('php://input'), true);
             if (json_last_error() !== JSON_ERROR_NONE) {
-                jsonResponse(400, 'Invalid JSON body');
+                jsonResponse(422, 'Invalid JSON body');
             }
 
             $company_id = $input['company_id'] ?? ($decoded->company_id ?? null);

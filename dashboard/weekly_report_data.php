@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../transaction/lib.php';
 // Shared data functions for weekly report — included by weekly_report.php and weekly_report_email.php
 
 function buildPeriodLabel(string $start, string $end): string {
@@ -15,6 +16,20 @@ function calcGrowth($current, $previous): ?float {
     return round(($current - $previous) / $previous * 100, 1);
 }
 
+/** Refund money of the week on the day it was made (A2-029), per outlet, payment method and seller. */
+function fetchWeeklyRefunds($conn, $schema, string $start, string $end, $companyParam, bool $isExclude): array {
+    $op = $isExclude ? '!=' : '=';
+    $stmt = $conn->prepare("SELECT r.company_id, r.method, COALESCE(t.created_for, t.created_by) AS seller, SUM(r.amount) AS amt
+        FROM {$schema}.transaction_refund r JOIN {$schema}.`transaction` t ON t.transaction_id = r.transaction_id
+        WHERE r.refund_date BETWEEN ? AND ? AND r.company_id {$op} ?
+        GROUP BY r.company_id, r.method, COALESCE(t.created_for, t.created_by)");
+    $stmt->bind_param('sss', $start, $end, $companyParam);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    return $rows;
+}
+
 function fetchCompanySummary($conn, $schema, string $start, string $end, $companyParam, bool $isExclude): array {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     $op  = $isExclude ? '!=' : '=';
@@ -27,6 +42,7 @@ function fetchCompanySummary($conn, $schema, string $start, string $end, $compan
             FROM {$schema}.`transaction` t
             JOIN {$coreSchema}.app_company ac ON ac.company_id = t.company_id
             WHERE t.transaction_date BETWEEN ? AND ?
+              AND t.status = 'completed'
               AND t.company_id {$op} ?
             GROUP BY t.company_id, ac.company_name
             ORDER BY total_revenue DESC";
@@ -47,6 +63,12 @@ function fetchCompanySummary($conn, $schema, string $start, string $end, $compan
         ];
     }
     $stmt->close();
+    foreach (fetchWeeklyRefunds($conn, $schema, $start, $end, $companyParam, $isExclude) as $rf) {
+        $cid = $rf['company_id'];
+        if (!isset($rows[$cid])) continue;
+        $rows[$cid]['total_revenue'] -= (float)$rf['amt'];
+        $rows[$cid]['avg_per_trx'] = $rows[$cid]['total_trx'] > 0 ? $rows[$cid]['total_revenue'] / $rows[$cid]['total_trx'] : 0.0;
+    }
     return $rows;
 }
 
@@ -60,6 +82,7 @@ function fetchPaymentBreakdown($conn, $schema, string $start, string $end, $comp
             FROM {$schema}.`transaction` t
             JOIN {$schema}.transaction_payment tp ON tp.transaction_id = t.transaction_id
             WHERE t.transaction_date BETWEEN ? AND ?
+              AND t.status = 'completed'
               AND t.company_id {$op} ?
             GROUP BY t.company_id, tp.payment_method";
 
@@ -79,6 +102,11 @@ function fetchPaymentBreakdown($conn, $schema, string $start, string $end, $comp
         ];
     }
     $stmt->close();
+    foreach (fetchWeeklyRefunds($conn, $schema, $start, $end, $companyParam, $isExclude) as $rf) {
+        if (isset($rows[$rf['company_id']][$rf['method']])) {
+            $rows[$rf['company_id']][$rf['method']]['amount'] -= (float)$rf['amt'];
+        }
+    }
     return $rows;
 }
 
@@ -94,6 +122,7 @@ function fetchCashierPerformance($conn, $schema, string $start, string $end, $co
             FROM {$schema}.`transaction` t
             JOIN {$coreSchema}.app_company ac ON ac.company_id = t.company_id
             WHERE t.transaction_date BETWEEN ? AND ?
+              AND t.status = 'completed'
               AND t.company_id {$op} ?
             GROUP BY COALESCE(t.created_for, t.created_by), t.company_id, ac.company_name
             ORDER BY total_revenue DESC";
@@ -114,6 +143,12 @@ function fetchCashierPerformance($conn, $schema, string $start, string $end, $co
         ];
     }
     $stmt->close();
+    foreach (fetchWeeklyRefunds($conn, $schema, $start, $end, $companyParam, $isExclude) as $rf) {
+        foreach ($rows as &$r) {
+            if ($r['company_id'] === $rf['company_id'] && $r['username'] === $rf['seller']) { $r['total_revenue'] -= (float)$rf['amt']; break; }
+        }
+        unset($r);
+    }
     return $rows;
 }
 
@@ -122,12 +157,13 @@ function fetchTopProducts($conn, $schema, string $start, string $end, $companyPa
     $sql = "SELECT
                 m.menu_id,
                 m.menu_name,
-                COALESCE(SUM(td.quantity), 0)  AS qty_sold,
-                COALESCE(SUM(td.subtotal), 0)  AS total_revenue
+                COALESCE(SUM(" . trxNetQty('td') . "), 0)  AS qty_sold,
+                COALESCE(SUM(" . trxNetSubtotal('td') . "), 0)  AS total_revenue
             FROM {$schema}.`transaction` t
             JOIN {$schema}.transaction_detail td ON td.transaction_id = t.transaction_id
             JOIN {$schema}.menu m ON m.menu_id = td.menu_id
             WHERE t.transaction_date BETWEEN ? AND ?
+              AND t.status = 'completed'
               AND t.company_id {$op} ?
             GROUP BY td.menu_id, m.menu_name
             ORDER BY qty_sold DESC";
@@ -174,10 +210,10 @@ function weeklyReportAuthorize(mysqli $conn, object $decoded, ?string $company_i
         $s = DateTime::createFromFormat('!Y-m-d', (string)$start_date);
         $e = DateTime::createFromFormat('!Y-m-d', (string)$end_date);
         if (!$s || !$e || $s->format('Y-m-d') !== $start_date || $e->format('Y-m-d') !== $end_date || $e < $s) {
-            jsonResponse(400, 'start_date dan end_date harus berformat YYYY-MM-DD dan berurutan');
+            jsonResponse(422, 'start_date dan end_date harus berformat YYYY-MM-DD dan berurutan');
         }
         if ($s->diff($e)->days > 93) {
-            jsonResponse(400, 'Rentang tanggal maksimal 93 hari');
+            jsonResponse(422, 'Rentang tanggal maksimal 93 hari');
         }
     }
     return $company_id;

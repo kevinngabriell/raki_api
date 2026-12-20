@@ -24,7 +24,7 @@ try {
     $kind = $_GET['kind'] ?? '';
     $id = trim((string)($_GET['id'] ?? ''));
     if (!in_array($kind, ['voucher', 'promo'], true) || $id === '') {
-        jsonResponse(400, 'kind (voucher|promo) and id are required');
+        jsonResponse(422, 'kind (voucher|promo) and id are required');
     }
 
     $companies = accessCompanyIds($conn, $decoded) ?: ['-'];
@@ -42,10 +42,10 @@ try {
     // Counting is done by the database (GROUP BY), and only the 20 latest uses are fetched as rows: a popular voucher has tens of
     // thousands of uses, which used to be loaded into PHP on every call (A2-035).
     if ($kind === 'voucher') {
-        $from = "{$schema}.voucher_usage u JOIN {$schema}.transaction t ON t.transaction_id = u.transaction_id";
+        $from = "{$schema}.voucher_usage u JOIN {$schema}.transaction t ON t.transaction_id = u.transaction_id AND t.status = 'completed'";
         $dayExpr = 'DATE(u.used_at)'; $atExpr = 'u.used_at'; $codeExpr = 'u.code'; $discExpr = 'u.discount_amount'; $idCol = 'u.voucher_id';
     } else {
-        $from = "{$schema}.transaction_promo u JOIN {$schema}.transaction t ON t.transaction_id = u.transaction_id";
+        $from = "{$schema}.transaction_promo u JOIN {$schema}.transaction t ON t.transaction_id = u.transaction_id AND t.status = 'completed'";
         $dayExpr = 't.transaction_date'; $atExpr = 'u.created_at'; $codeExpr = 'NULL'; $discExpr = 'u.discount_amount'; $idCol = 'u.promo_id';
     }
     $fetch = function (string $sql) use ($conn, $id): array {

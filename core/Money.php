@@ -2,7 +2,7 @@
 // Whole-number parsing for money and quantities that arrive as JSON (A2-015).
 
 // Whole-number money/quantity from JSON (A2-015). Accepts 15000, "15000" and 15000.0; refuses 1.5, "2abc", "1e9", arrays, null and
-// anything outside [$min, $max]. Returns null when it is not acceptable, so the caller answers 400.
+// anything outside [$min, $max]. Returns null when it is not acceptable, so the caller answers 422.
 function txnWholeNumber($v, int $min, int $max): ?int {
     if (is_int($v)) {
         $n = $v;

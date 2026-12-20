@@ -21,27 +21,27 @@ function createIngredient($conn, $schema, $input, $username, $company_id) {
         $price === null || $price === '') {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient.php',
             'method'        => 'POST',
             'error_message' => 'ingredient_name, ingredient_category, uom, company_id, price are required',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'ingredient_name, ingredient_category, uom, company_id, price are required');
+        jsonResponse(422, 'ingredient_name, ingredient_category, uom, company_id, price are required');
     }
 
     if (!is_numeric($price) || (float)$price < 0) {
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient.php',
             'method'        => 'POST',
             'error_message' => 'price must be numeric',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'price must be a non-negative number');
+        jsonResponse(422, 'price must be a non-negative number');
     }
 
     $price_val = (float)$price;
@@ -104,42 +104,42 @@ function createIngredient($conn, $schema, $input, $username, $company_id) {
         $stmt->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient.php',
             'method'        => 'POST',
             'error_message' => 'Ingredient already exists in database',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'Ingredient already exists in database');
+        jsonResponse(422, 'Ingredient already exists in database');
     }
 
     if ($check_category_result && $check_category_result->num_rows < 1) {
         $stmt->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient.php',
             'method'        => 'POST',
             'error_message' => 'Ingredients category does not exist in database',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'Ingredients category does not exist in database');
+        jsonResponse(422, 'Ingredients category does not exist in database');
     }
 
     if ($check_uom_result && $check_uom_result->num_rows < 1) {
         $stmt->close();
         logApiError($conn, [
             'error_level'   => 'error',
-            'http_status'   => 400,
+            'http_status'   => 422,
             'endpoint'      => '/menu/ingredient.php',
             'method'        => 'POST',
             'error_message' => 'UOM does not exist in database',
             'user_identifier' => $username ?? null,
             'company_id'      => $company_id ?? null,
         ]);
-        jsonResponse(400, 'UOM does not exist in database');
+        jsonResponse(422, 'UOM does not exist in database');
     }
 
     $stmt->close();
@@ -259,7 +259,7 @@ function getDetailIngredient($conn, $schema, $ingredient_id) {
 function updateIngredient($conn, $schema, $input, $username, $company_id) {
     $ingredient_id = trim((string)($input['ingredient_id'] ?? ''));
     if ($ingredient_id === '') {
-        apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'Missing required fields (ingredient_id)');
+        apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'Missing required fields (ingredient_id)');
     }
 
     $stmt = $conn->prepare("SELECT ingredient_name, company_id FROM {$schema}.ingredient WHERE ingredient_id = ?");
@@ -282,7 +282,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
     if (isset($input['ingredient_name'])) {
         $name = trim((string)$input['ingredient_name']);
         if ($name === '') {
-            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'ingredient_name cannot be empty');
+            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'ingredient_name cannot be empty');
         }
         if ($name !== $existing['ingredient_name']) {
             $stmt = $conn->prepare("SELECT ingredient_id FROM {$schema}.ingredient WHERE ingredient_name = ? AND company_id <=> ? AND ingredient_id <> ?");
@@ -294,7 +294,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
             $taken = $stmt->get_result()->num_rows > 0;
             $stmt->close();
             if ($taken) {
-                apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'Ingredient already exists in database');
+                apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'Ingredient already exists in database');
             }
         }
         $updates[] = "ingredient_name = ?";
@@ -303,7 +303,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
     }
     if (isset($input['ingredient_category'])) {
         if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient_category WHERE category_id = ?", (string)$input['ingredient_category']) === 0) {
-            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'Ingredients category does not exist in database');
+            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'Ingredients category does not exist in database');
         }
         $updates[] = "ingredient_category = ?";
         $types .= 's';
@@ -311,7 +311,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
     }
     if (isset($input['uom'])) {
         if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.unit_of_measurement WHERE uom_id = ?", (string)$input['uom']) === 0) {
-            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'UOM does not exist in database');
+            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'UOM does not exist in database');
         }
         $updates[] = "uom = ?";
         $types .= 's';
@@ -324,7 +324,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
     }
     if (isset($input['price'])) {
         if (!is_numeric($input['price']) || (float)$input['price'] < 0) {
-            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'price must be a non-negative number');
+            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'price must be a non-negative number');
         }
         $updates[] = "price = ?";
         $types .= 'd';
@@ -333,7 +333,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
     if (isset($input['is_active'])) {
         $flag = filter_var($input['is_active'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1]]);
         if ($flag === false) {
-            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'is_active must be 0 or 1');
+            apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'is_active must be 0 or 1');
         }
         $updates[] = "is_active = ?";
         $types .= 'i';
@@ -341,7 +341,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
     }
 
     if (empty($updates)) {
-        apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 400, 'No fields provided for update');
+        apiReject($conn, '/menu/ingredient.php', 'PUT', $username, 422, 'No fields provided for update');
     }
 
     $types .= 's';
@@ -363,7 +363,7 @@ function updateIngredient($conn, $schema, $input, $username, $company_id) {
 
 function deleteIngredient($conn, $schema, $ingredient_id, $username, $company_id) {
     if ($ingredient_id === null || $ingredient_id === '') {
-        apiReject($conn, '/menu/ingredient.php', 'DELETE', $username, 400, 'Missing required fields (ingredient_id)');
+        apiReject($conn, '/menu/ingredient.php', 'DELETE', $username, 422, 'Missing required fields (ingredient_id)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient WHERE ingredient_id = ?", $ingredient_id) === 0) {

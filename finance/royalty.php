@@ -16,18 +16,18 @@ try {
     if ($_SERVER['REQUEST_METHOD'] !== 'PUT') jsonResponse(405, 'Method Not Allowed');
     requireOwner($decoded);
     $in = json_decode(file_get_contents('php://input'), true);
-    if (!is_array($in)) jsonResponse(400, 'Invalid JSON body');
+    if (!is_array($in)) jsonResponse(422, 'Invalid JSON body');
 
     $companyId = trim((string)($in['company_id'] ?? ''));
-    if ($companyId === '' || !accessCompanyIsMitra($conn, $companyId)) jsonResponse(400, 'company_id harus outlet Mitra');
+    if ($companyId === '' || !accessCompanyIsMitra($conn, $companyId)) jsonResponse(422, 'company_id harus outlet Mitra');
     $type = (string)($in['type'] ?? '');
-    if (!in_array($type, ['pct', 'fix', 'both'], true)) jsonResponse(400, 'type must be pct, fix or both');
+    if (!in_array($type, ['pct', 'fix', 'both'], true)) jsonResponse(422, 'type must be pct, fix or both');
     $percent = (float)($in['percent'] ?? 0);
     $fixed = (int)($in['fixed'] ?? 0);
-    if ($percent < 0 || $percent > 100) jsonResponse(400, 'percent harus 0-100');
-    if ($fixed < 0) jsonResponse(400, 'fixed harus >= 0');
-    if (in_array($type, ['pct', 'both'], true) && $percent <= 0) jsonResponse(400, 'percent harus lebih dari 0');
-    if (in_array($type, ['fix', 'both'], true) && $fixed <= 0) jsonResponse(400, 'fixed harus lebih dari 0');
+    if ($percent < 0 || $percent > 100) jsonResponse(422, 'percent harus 0-100');
+    if ($fixed < 0) jsonResponse(422, 'fixed harus >= 0');
+    if (in_array($type, ['pct', 'both'], true) && $percent <= 0) jsonResponse(422, 'percent harus lebih dari 0');
+    if (in_array($type, ['fix', 'both'], true) && $fixed <= 0) jsonResponse(422, 'fixed harus lebih dari 0');
     if ($type === 'pct') $fixed = 0;
     if ($type === 'fix') $percent = 0;
 

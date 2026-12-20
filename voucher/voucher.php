@@ -163,14 +163,14 @@ function voucherInsertBatch(mysqli $conn, string $schema, string $voucherId, str
 function createVoucher($conn, $schema, $input, object $decoded){
     $username = $decoded->username;
     $company = $decoded->company_id;
-    if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+    if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
 
     $unique = isset($input['code_prefix']) && trim((string)$input['code_prefix']) !== '' && (int)($input['code_count'] ?? 0) > 0;
     $required = ['voucher_name', 'discount_type', 'discount_value', 'usage_type', 'start_date', 'end_date', 'is_active'];
     if (!$unique) $required[] = 'voucher_code';
     foreach ($required as $field) {
         if (!isset($input[$field]) || $input[$field] === '') {
-            jsonResponse(400, "$field is required");
+            jsonResponse(422, "$field is required");
         }
     }
 
@@ -179,9 +179,9 @@ function createVoucher($conn, $schema, $input, object $decoded){
     if ($unique) {
         $code_prefix = voucherNormalizeCode($input['code_prefix']);
         $code_count = (int)$input['code_count'];
-        if (!preg_match('/^[A-Z0-9]{2,20}$/', $code_prefix)) jsonResponse(400, 'code_prefix harus 2-20 huruf/angka');
-        if ($code_count < 1 || $code_count > VOUCHER_MAX_BATCH) jsonResponse(400, 'code_count harus 1-' . VOUCHER_MAX_BATCH);
-        if ($input['usage_type'] !== 'one_time') jsonResponse(400, 'Kode unik harus usage_type one_time');
+        if (!preg_match('/^[A-Z0-9]{2,20}$/', $code_prefix)) jsonResponse(422, 'code_prefix harus 2-20 huruf/angka');
+        if ($code_count < 1 || $code_count > VOUCHER_MAX_BATCH) jsonResponse(422, 'code_count harus 1-' . VOUCHER_MAX_BATCH);
+        if ($input['usage_type'] !== 'one_time') jsonResponse(422, 'Kode unik harus usage_type one_time');
         $voucher_code = $code_prefix;
     } else {
         $voucher_code = voucherNormalizeCode($input['voucher_code']);
@@ -190,10 +190,10 @@ function createVoucher($conn, $schema, $input, object $decoded){
     $voucher_name = trim($input['voucher_name']);
     $discount_type = $input['discount_type'];
     foreach (['voucher_name', 'discount_type', 'usage_type'] as $f) {
-        if (!is_string($input[$f])) jsonResponse(400, "$f must be a string");
+        if (!is_string($input[$f])) jsonResponse(422, "$f must be a string");
     }
     foreach (['discount_value', 'min_transaction', 'max_discount', 'max_total_usage'] as $f) {
-        if (isset($input[$f]) && !is_numeric($input[$f])) jsonResponse(400, "$f must be a number");
+        if (isset($input[$f]) && !is_numeric($input[$f])) jsonResponse(422, "$f must be a number");
     }
     $discount_value = (int)$input['discount_value'];
     $min_transaction = isset($input['min_transaction']) ? (int)$input['min_transaction'] : 0;
@@ -204,17 +204,17 @@ function createVoucher($conn, $schema, $input, object $decoded){
     $end_date = voucherNormalizeDate($input['end_date']);
     $is_active = (int)$input['is_active'];
 
-    if (!in_array($is_active, [0,1])) jsonResponse(400, 'is_active must be 0 or 1');
-    if (!in_array($discount_type, ['nominal','percentage'])) jsonResponse(400, 'Invalid discount_type');
-    if (!in_array($usage_type, ['one_time','multi_use'])) jsonResponse(400, 'Invalid usage_type');
+    if (!in_array($is_active, [0,1])) jsonResponse(422, 'is_active must be 0 or 1');
+    if (!in_array($discount_type, ['nominal','percentage'])) jsonResponse(422, 'Invalid discount_type');
+    if (!in_array($usage_type, ['one_time','multi_use'])) jsonResponse(422, 'Invalid usage_type');
     $termsError = voucherCheckTerms(compact('discount_type', 'discount_value', 'min_transaction', 'max_discount', 'max_total_usage', 'start_date', 'end_date'));
-    if ($termsError !== null) jsonResponse(400, $termsError);
+    if ($termsError !== null) jsonResponse(422, $termsError);
 
     $companyIds = voucherParseCompanyIds($conn, $decoded, $input['company_ids'] ?? null);
     $channels = voucherParseChannels($input['channels'] ?? null);
     $categoryIds = $input['category_ids'] ?? [];
     $menuIds = $input['menu_ids'] ?? [];
-    if (!is_array($categoryIds) || !is_array($menuIds)) jsonResponse(400, 'category_ids and menu_ids must be arrays');
+    if (!is_array($categoryIds) || !is_array($menuIds)) jsonResponse(422, 'category_ids and menu_ids must be arrays');
 
     if (voucherCodeTaken($conn, $schema, $voucher_code)) {
         jsonResponse(409, 'Kode voucher sudah dipakai');
@@ -292,7 +292,7 @@ function getAllVoucher($conn, $params, $schema, object $decoded, $page = 1, $lim
 }
 
 function getDetailVoucher($conn, $schema, $voucher_id, object $decoded){
-    if (!$voucher_id) jsonResponse(400, 'voucher_id is required');
+    if (!$voucher_id) jsonResponse(422, 'voucher_id is required');
     $row = voucherFindManaged($conn, $schema, $decoded, $voucher_id);
     if (!$row) jsonResponse(404, 'Voucher not found');
     jsonResponse(200, 'Voucher detail retrieved successfully', voucherHydrate($conn, $schema, [$row])[0]);
@@ -300,7 +300,7 @@ function getDetailVoucher($conn, $schema, $voucher_id, object $decoded){
 
 function updateVoucher($conn, $schema, $input, object $decoded){
     $voucher_id = $input['voucher_id'] ?? null;
-    if (!$voucher_id) jsonResponse(400, 'voucher_id is required');
+    if (!$voucher_id) jsonResponse(422, 'voucher_id is required');
 
     $existing = voucherFindManaged($conn, $schema, $decoded, $voucher_id);
     if (!$existing) jsonResponse(404, 'Voucher not found');
@@ -330,10 +330,10 @@ function updateVoucher($conn, $schema, $input, object $decoded){
         $add('voucher_code', 's', $newCode);
     }
     foreach (['voucher_name', 'discount_type', 'usage_type'] as $f) {
-        if (isset($input[$f]) && !is_string($input[$f])) jsonResponse(400, "$f must be a string");
+        if (isset($input[$f]) && !is_string($input[$f])) jsonResponse(422, "$f must be a string");
     }
     foreach (['discount_value', 'min_transaction', 'max_discount', 'max_total_usage'] as $f) {
-        if (isset($input[$f]) && !is_numeric($input[$f])) jsonResponse(400, "$f must be a number");
+        if (isset($input[$f]) && !is_numeric($input[$f])) jsonResponse(422, "$f must be a number");
     }
     if (isset($input['voucher_name'])) $add('voucher_name', 's', trim($input['voucher_name']));
     if (isset($input['discount_type'])) $add('discount_type', 's', $input['discount_type']);
@@ -341,18 +341,18 @@ function updateVoucher($conn, $schema, $input, object $decoded){
     if (isset($input['min_transaction'])) $add('min_transaction', 'i', (int)$input['min_transaction']);
     if (array_key_exists('max_discount', $input)) $add('max_discount', 'i', $input['max_discount'] !== null ? (int)$input['max_discount'] : null);
     if (isset($input['usage_type']) && !$batch) {
-        if (!in_array($input['usage_type'], ['one_time','multi_use'])) jsonResponse(400, 'Invalid usage_type');
+        if (!in_array($input['usage_type'], ['one_time','multi_use'])) jsonResponse(422, 'Invalid usage_type');
         $add('usage_type', 's', $input['usage_type']);
     }
     if (array_key_exists('max_total_usage', $input) && !$batch) $add('max_total_usage', 'i', $input['max_total_usage'] !== null ? (int)$input['max_total_usage'] : null);
     if (isset($input['start_date'])) {
         $d = voucherNormalizeDate($input['start_date']);
-        if ($d === null) jsonResponse(400, 'Invalid start_date (use YYYY-MM-DD)');
+        if ($d === null) jsonResponse(422, 'Invalid start_date (use YYYY-MM-DD)');
         $add('start_date', 's', $d);
     }
     if (isset($input['end_date'])) {
         $d = voucherNormalizeDate($input['end_date']);
-        if ($d === null) jsonResponse(400, 'Invalid end_date (use YYYY-MM-DD)');
+        if ($d === null) jsonResponse(422, 'Invalid end_date (use YYYY-MM-DD)');
         $add('end_date', 's', $d);
     }
     // The same rules as create, on the result of this edit (what is sent over what is stored): changing only discount_type to
@@ -367,15 +367,15 @@ function updateVoucher($conn, $schema, $input, object $decoded){
         'end_date'        => isset($input['end_date']) ? voucherNormalizeDate($input['end_date']) : substr((string)$existing['end_date'], 0, 10),
     ];
     $termsError = voucherCheckTerms($merged);
-    if ($termsError !== null) jsonResponse(400, $termsError);
+    if ($termsError !== null) jsonResponse(422, $termsError);
     if (isset($input['is_active'])) {
         $a = (int)$input['is_active'];
-        if (!in_array($a, [0,1])) jsonResponse(400, 'is_active must be 0 or 1');
+        if (!in_array($a, [0,1])) jsonResponse(422, 'is_active must be 0 or 1');
         $add('is_active', 'i', $a);
     }
     if (isset($input['is_archived'])) {
         $a = (int)$input['is_archived'];
-        if (!in_array($a, [0,1])) jsonResponse(400, 'is_archived must be 0 or 1');
+        if (!in_array($a, [0,1])) jsonResponse(422, 'is_archived must be 0 or 1');
         $add('is_archived', 'i', $a);
     }
     if (array_key_exists('channels', $input)) $add('channels', 's', voucherParseChannels($input['channels']));
@@ -385,7 +385,7 @@ function updateVoucher($conn, $schema, $input, object $decoded){
     $menuIds = $categoryIds !== null ? ($input['menu_ids'] ?? []) : null;
 
     if (!$setParts && $companyIds === null && $categoryIds === null) {
-        jsonResponse(400, 'No fields provided for update');
+        jsonResponse(422, 'No fields provided for update');
     }
 
     $conn->begin_transaction();
@@ -413,7 +413,7 @@ function updateVoucher($conn, $schema, $input, object $decoded){
 }
 
 function deleteVoucher($conn, $schema, $voucher_id, object $decoded){
-    if (!$voucher_id) jsonResponse(400, 'voucher_id is required');
+    if (!$voucher_id) jsonResponse(422, 'voucher_id is required');
     $existing = voucherFindManaged($conn, $schema, $decoded, $voucher_id);
     if (!$existing) jsonResponse(404, 'Voucher not found');
     if (accessIsMitra($decoded) && $existing['company_id'] !== $decoded->company_id) {
@@ -460,7 +460,7 @@ try {
             break;
         case 'PUT':
             $input = json_decode(file_get_contents('php://input'), true);
-            if (!is_array($input)) jsonResponse(400, 'Invalid JSON body');
+            if (!is_array($input)) jsonResponse(422, 'Invalid JSON body');
             updateVoucher($conn, $schema, $input, $decoded);
             break;
         case 'DELETE':
