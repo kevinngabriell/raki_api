@@ -501,24 +501,16 @@ function promoEvaluateRequest(mysqli $conn, string $schema, string $companyId, ?
     ]);
 }
 
-// Bearer-JWT check for the promo endpoints. Unlike the older endpoints, a bad or
+// Session check for the promo endpoints. Unlike the older endpoints, a bad or
 // expired token is a 401 rather than a 500.
 function promoAuthenticate(): object {
-    $header = null;
-    foreach (function_exists('getallheaders') ? getallheaders() : [] as $k => $v) {
-        if (strtolower($k) === 'authorization') {
-            $header = $v;
-            break;
-        }
-    }
-    $header = $header ?? ($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? null);
-    if (!$header) {
+    $token = requestToken();
+    if ($token === null) {
         jsonResponse(401, 'Authorization header not found');
     }
 
     $decoded = null;
     try {
-        $token = preg_replace('/^Bearer\s+/i', '', trim($header));
         $decoded = \Firebase\JWT\JWT::decode($token, new \Firebase\JWT\Key($_ENV['JWT_SECRET'], 'HS256'));
     } catch (Throwable $e) {
         // falls through to the 401 below

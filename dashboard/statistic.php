@@ -75,15 +75,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlPayment = "SELECT TP.payment_method, COALESCE(SUM(TP.amount), 0) AS total_trx, ROUND(100 * COALESCE(SUM(TP.amount), 0) / NULLIF((SELECT COALESCE(SUM(TP2.amount), 0) FROM {$schema}.`transaction` T2 JOIN {$schema}.transaction_payment TP2 ON TP2.transaction_id = T2.transaction_id WHERE T2.company_id {$trxOp} ? AND T2.transaction_date BETWEEN ? AND ? AND T2.status = 'completed'), 0), 2) AS percentage FROM {$schema}.`transaction` T JOIN {$schema}.transaction_payment TP ON T.transaction_id = TP.transaction_id {$whereTrxFrag} GROUP BY TP.payment_method";
     $stmtPayment = $conn->prepare($sqlPayment);
     if (!$stmtPayment) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for payment stats',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch payment stats');
     }
     $stmtPayment->bind_param('ssssss', $companyParam, $startDate, $endDate, $companyParam, $startDate, $endDate);
@@ -110,15 +101,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlMenuRevenue = "SELECT M.menu_name, COALESCE(SUM(" . trxNetSubtotal('TD') . "), 0) AS total_trx, COALESCE(SUM(" . trxNetQty('TD') . "), 0) AS total_qty FROM {$schema}.`transaction` T LEFT JOIN {$schema}.transaction_detail TD ON T.transaction_id = TD.transaction_id AND TD.package_id IS NULL LEFT JOIN {$schema}.menu M ON TD.menu_id = M.menu_id {$whereTrxFrag} GROUP BY M.menu_id, M.menu_name ORDER BY total_trx DESC";
     $stmtMenu = $conn->prepare($sqlMenuRevenue);
     if (!$stmtMenu) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for menu revenue',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch menu revenue stats');
     }
     $stmtMenu->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -139,15 +121,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlCreatedByRevenue = "SELECT COALESCE(SUM(T.total_amount), 0) AS total_trx, T.created_by FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY T.created_by ORDER BY total_trx DESC";
     $stmtCreated = $conn->prepare($sqlCreatedByRevenue);
     if (!$stmtCreated) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for revenue by creator',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch revenue by creator');
     }
     $stmtCreated->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -170,15 +143,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlIngredientPurchase = "SELECT COALESCE(SUM(SOD.subtotal), 0) AS total_trx, I.ingredient_name, AC.company_name FROM {$schema}.supply_order SO LEFT JOIN {$schema}.supply_order_detail SOD ON SO.supply_order_id = SOD.supply_order_id LEFT JOIN {$schema}.ingredient I ON SOD.ingredient_id = I.ingredient_id LEFT JOIN {$coreSchema}.app_company AC ON SO.from_company_id = AC.company_id {$whereSoFrag} AND SO.to_company_id <> ? GROUP BY I.ingredient_name, AC.company_name ORDER BY total_trx DESC";
     $stmtIng = $conn->prepare($sqlIngredientPurchase);
     if (!$stmtIng) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for ingredient purchase',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch ingredient purchase stats');
     }
     $stmtIng->bind_param('ssss', $companyParam, $startDateTime, $endDateTime, $excludedCompanyId);
@@ -199,15 +163,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlRevenueByDate = "SELECT DATE(T.transaction_date) AS trx_date, COALESCE(SUM(T.total_amount), 0) AS total_trx FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY DATE(T.transaction_date) ORDER BY trx_date ASC";
     $stmtRevDate = $conn->prepare($sqlRevenueByDate);
     if (!$stmtRevDate) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for revenue by date',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch revenue by date');
     }
     $stmtRevDate->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -236,15 +191,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlSummary = "SELECT COALESCE(AVG(T.total_amount), 0) AS avg_order_value, COUNT(*) AS total_trx, COALESCE(SUM(T.total_amount), 0) AS total_revenue FROM {$schema}.`transaction` T {$whereTrxFrag}";
     $stmtSummary = $conn->prepare($sqlSummary);
     if (!$stmtSummary) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for summary',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch summary stats');
     }
     $stmtSummary->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -276,15 +222,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlTrxCountByDate = "SELECT DATE(T.transaction_date) AS trx_date, COUNT(*) AS trx_count FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY DATE(T.transaction_date) ORDER BY trx_date DESC";
     $stmtTrxCount = $conn->prepare($sqlTrxCountByDate);
     if (!$stmtTrxCount) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for trx count by date',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch transaction count by date');
     }
     $stmtTrxCount->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -305,15 +242,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlCashierPerformance = "SELECT COALESCE(T.created_for, T.created_by) AS created_by, COUNT(*) AS trx_count, COALESCE(SUM(T.total_amount), 0) AS total_trx, COUNT(DISTINCT T.transaction_date) AS days_worked, COALESCE(SUM((SELECT SUM(" . trxNetQty('TD') . ") FROM {$schema}.transaction_detail TD LEFT JOIN {$schema}.menu M ON M.menu_id = TD.menu_id LEFT JOIN {$schema}.category_menu CM ON CM.category_id = M.category_id WHERE TD.transaction_id = T.transaction_id AND COALESCE(CM.category_name, '') NOT REGEXP '^(topping|add-?on)$')), 0) AS items FROM {$schema}.`transaction` T {$whereTrxFrag} GROUP BY COALESCE(T.created_for, T.created_by) ORDER BY trx_count DESC";
     $stmtCashier = $conn->prepare($sqlCashierPerformance);
     if (!$stmtCashier) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for cashier performance',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch cashier performance');
     }
     $stmtCashier->bind_param('sss', $companyParam, $startDate, $endDate);
@@ -420,15 +348,6 @@ function getDashboardStatistic($conn, $schema, $username, $company_id = null){
     $sqlPurchaseByDate = "SELECT DATE(SO.requested_at) AS order_date, COALESCE(SUM(SO.total_amount), 0) AS total_purchase FROM {$schema}.supply_order SO {$whereSoFrag} GROUP BY DATE(SO.requested_at) ORDER BY order_date DESC";
     $stmtPurchase = $conn->prepare($sqlPurchaseByDate);
     if (!$stmtPurchase) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/statistic.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for purchase by date',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to fetch purchase by date');
     }
     $stmtPurchase->bind_param('sss', $companyParam, $startDateTime, $endDateTime);
@@ -484,15 +403,6 @@ try {
             getDashboardStatistic($conn, $schema, $decoded->username, $company_id);
             break;
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/dashboard/statistic.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
@@ -501,17 +411,7 @@ try {
     $conn = DB::conn();
 
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/dashboard/statistic.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

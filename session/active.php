@@ -9,42 +9,15 @@ require_once '../log.php';
 
 function checkActiveSession($conn, $schema, $company_id, $username) {
     if (!$company_id) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/session/active.php',
-            'method'        => '',
-            'error_message' => 'company_id is required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'company_id is required');
     }
 
     if (!$username) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/session/active.php',
-            'method'        => '',
-            'error_message' => 'username is required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'username is required');
     }
 
     $stmt = $conn->prepare("SELECT session_id, company_id, user_id, started_at, ended_at, cash_start, cash_end, status FROM {$schema}.work_session WHERE company_id = ? AND user_id = ? AND status = 'active' ORDER BY started_at DESC LIMIT 1");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/session/active.php',
-            'method'        => '',
-            'error_message' => 'Database query error',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
     $stmt->bind_param('ss', $company_id, $username);
@@ -133,15 +106,6 @@ switch ($method) {
         checkActiveSession($conn, $schema, $company_id, $username);
         break;
     default:
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 405,
-            'endpoint'      => '/session/active.php',
-            'method'        => $method,
-            'error_message' => 'Method Not Allowed',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(405, 'Method Not Allowed');
         break;
 }

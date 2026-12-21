@@ -8,15 +8,6 @@ require_once '../log.php';
 
 function createUOM($conn, $schema, $input, $token_username) {
     if (!isset($input['uom_name'])) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/settings/uom.php',
-            'method'        => 'POST',
-            'error_message' => 'Missing required fields (uom_name)',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Missing required fields (uom_name)');
     }
 
@@ -25,15 +16,6 @@ function createUOM($conn, $schema, $input, $token_username) {
 
     $stmt = $conn->prepare("SELECT uom_id FROM {$schema}.unit_of_measurement WHERE uom_name = ?");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/settings/uom.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
     $stmt->bind_param('s', $uom_name);
@@ -50,15 +32,6 @@ function createUOM($conn, $schema, $input, $token_username) {
 
     $stmt = $conn->prepare("INSERT INTO {$schema}.unit_of_measurement (uom_id, uom_name, created_by, created_at) VALUES (?, ?, ?, ?)");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/settings/uom.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
 
@@ -69,15 +42,6 @@ function createUOM($conn, $schema, $input, $token_username) {
         jsonResponse(201, 'New unit of measurement has been created successfully', ['uom_name' => $uom_name]);
     } else {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/settings/uom.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create a new unit of measurement',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Failed to create a new unit of measurement');
     }
 }
@@ -158,15 +122,6 @@ function getDetailUOM($conn, $schema, $uom_id) {
 
 function updateUOM($conn, $schema, $input, $token_username) {
     if (!isset($input['uom_id']) || !isset($input['uom_name'])) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/settings/uom.php',
-            'method'        => 'PUT',
-            'error_message' => 'Missing required fields (uom_id and uom_name)',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Missing required fields (uom_id and uom_name)');
     }
 
@@ -186,15 +141,6 @@ function updateUOM($conn, $schema, $input, $token_username) {
 
         $stmt = $conn->prepare("UPDATE {$schema}.unit_of_measurement SET uom_name = ? WHERE uom_id = ?");
         if (!$stmt) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/settings/uom.php',
-                'method'        => 'PUT',
-                'error_message' => 'Database query error',
-                'user_identifier' => $token_username ?? null,
-                'company_id'      => null,
-            ]);
             jsonResponse(500, 'Database query error');
         }
         $stmt->bind_param('ss', $uom_name, $uom_id);
@@ -204,15 +150,6 @@ function updateUOM($conn, $schema, $input, $token_username) {
             jsonResponse(200, 'Unit of measurement updated successfully', ['uom_id' => $uom_id]);
         } else {
             $stmt->close();
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/settings/uom.php',
-                'method'        => 'PUT',
-                'error_message' => 'Failed to update unit of measurement',
-                'user_identifier' => $token_username ?? null,
-                'company_id'      => null,
-            ]);
             jsonResponse(500, 'Failed to update unit of measurement');
         }
     } else {
@@ -223,15 +160,6 @@ function updateUOM($conn, $schema, $input, $token_username) {
 
 function deleteUOM($conn, $schema, $uom_id, $token_username) {
     if ($uom_id === null || $uom_id === '') {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/settings/uom.php',
-            'method'        => 'DELETE',
-            'error_message' => 'Missing required fields (uom_id)',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Missing required fields (uom_id)');
     }
 
@@ -262,15 +190,6 @@ function deleteUOM($conn, $schema, $uom_id, $token_username) {
             jsonResponse(200, 'Unit of measurement deleted successfully');
         } else {
             $stmt->close();
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/settings/uom.php',
-                'method'        => 'DELETE',
-                'error_message' => 'Failed to delete unit of measurement',
-                'user_identifier' => $token_username ?? null,
-                'company_id'      => null,
-            ]);
             jsonResponse(500, 'Failed to delete unit of measurement');
         }
     } else {
@@ -322,20 +241,8 @@ try {
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
-
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/settings/uom.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $token_username ?? null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

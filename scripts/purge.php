@@ -9,6 +9,7 @@
 //  1. movira_core.app_audit_log  (jejak audit, migrasi 020)
 //  2. movira_core.log_request    (log request teknis)
 //  3. raki.audit_log             (jejak audit lama, migrasi 016; dilewati kalau tabelnya sudah di-DROP)
+//  4. raki.session_revoked       (sesi yang sudah logout, migrasi 027; selalu disimpan 31 hari, lebih lama dari umur sesi)
 // TIDAK disentuh: transaction_audit (snapshot transaksi yang dihapus/diubah = pembukuan), pos_sync_rejected, dan data usaha.
 // Baris log_request tanpa app_id (request tanpa login, mis. login gagal) tidak bisa dipastikan milik Raki dan dibiarkan.
 if (PHP_SAPI !== 'cli') {
@@ -80,6 +81,9 @@ $targets = [
     ["raki.audit_log (lama) lebih tua dari $cutoff", "{$raki}.audit_log", "? <> '' AND created_at < ?"],
 ];
 
+// Not tied to --days: a row must outlive the session it blocks (30 days, AUTH_SESSION_MAX_AGE).
+$sessionCutoff = retentionCutoff(new DateTimeImmutable('now'), 31);
+
 $failed = false;
 foreach ($targets as [$label, $table, $where]) {
     try {
@@ -90,5 +94,12 @@ foreach ($targets as [$label, $table, $where]) {
         fwrite(STDERR, date('c') . " $label: " . ($missing ? 'tabel tidak ada, dilewati' : 'gagal: ' . $e->getMessage()) . "\n");
         $failed = $failed || !$missing;
     }
+}
+try {
+    purgeRows($conn, "session_revoked lebih tua dari $sessionCutoff", "{$raki}.session_revoked", 'revoked_at < ?', [$sessionCutoff], 's', $dryRun);
+} catch (Throwable $e) {
+    $missing = $e instanceof mysqli_sql_exception && (int)$e->getCode() === 1146;
+    fwrite(STDERR, date('c') . ' session_revoked: ' . ($missing ? 'tabel tidak ada, dilewati' : 'gagal: ' . $e->getMessage()) . "\n");
+    $failed = $failed || !$missing;
 }
 exit($failed ? 1 : 0);

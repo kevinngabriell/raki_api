@@ -99,7 +99,7 @@ Each top-level directory is a feature module made of directly-invoked PHP endpoi
 | `account/` | Login, register, OTP, forgot-password, SSO, company, cashiers, profile (`account_rules.php`) |
 | `bonus/` | Bonus logic |
 | `connection/` | `db.php` — the `DB` static wrapper around `mysqli` |
-| `core/` | Shared framework helpers: `Access.php` (auth/permission checks), `ApiException.php`, `ErrorCode.php`, `ObjectStorage.php` (S3-compatible storage), `RequestLogger.php`, `Response.php` — tests: `core/tests/` covers `Auth`, `ObjectStorage` and the router; the other modules are exercised through the module tests listed in `.github/workflows/deploy-api.yml` |
+| `core/` | Shared framework helpers: `Access.php` (auth/permission checks and role ids), `ApiException.php`, `Cron.php` (guard, targets, log line and send-once claim of the scheduled messages), `ErrorCode.php`, `ObjectStorage.php` (S3-compatible storage), `RequestLogger.php`, `Response.php`. Rules that need no database live next to their endpoint (`supply/lib.php`, `menu/package_lib.php`, ...). Every `*_test.php` is run by `.github/workflows/deploy-api.yml` |
 | `dashboard/` | Company/forecast/hourly/payments-live/statistic/weekly-report endpoints, plus `weekly_report_data.php` as the shared data layer behind the weekly report (email, WA, and dashboard view) |
 | `discount/` | Discount rules |
 | `finance/` | Financial endpoints |

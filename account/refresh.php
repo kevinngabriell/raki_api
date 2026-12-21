@@ -2,8 +2,8 @@
 // POST /account/refresh.php
 // Sliding session for the native apps. Exchanges a token that expired at most 30 days ago for a new
 // 8-hour token. Spec: docs/SESSION_REFRESH.md.
-//   Authorization: Bearer <token>   (the token may already be expired)
-//   -> { token, expires_in, user: { iat, exp, username, company_id, role } }
+//   Authorization: Bearer <token>, or the session cookie with X-Raki-Auth: cookie   (the token may already be expired)
+//   -> { token, expires_in, user: { iat, exp, username, company_id, role } }   (no `token` in cookie mode)
 require_once '../connection/db.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
@@ -54,7 +54,7 @@ function refreshSession(object $decoded): void {
     }
 
     // Password reset/change since this token was issued: no refresh, the user must log in again.
-    if (authTokenRevoked($decoded, authLoadAccount($conn, $username))) {
+    if (authTokenRevoked($decoded, authLoadAccount($conn, $username)) || authSessionRevoked($conn, DB_SCHEMA, $decoded)) {
         Response::error('ERR_AUTH_002', 'Sesi sudah berakhir. Silakan login ulang.', 401, ['reason' => 'revoked']);
     }
 
@@ -73,13 +73,9 @@ function refreshSession(object $decoded): void {
         'company_id' => $row['company_id'],
     ]);
 
-    [$jwt, $payload] = authIssueToken($username, $row['company_id'], $row['app_role_id'], (int)($decoded->ses ?? $decoded->iat), (string)$row['user_id']);
+    [$jwt, $payload] = authIssueToken($username, $row['company_id'], $row['app_role_id'], (int)($decoded->ses ?? $decoded->iat), (string)$row['user_id'], authSessionId($decoded));
 
-    Response::success([
-        'token'      => $jwt,
-        'expires_in' => $payload['exp'],
-        'user'       => $payload,
-    ], null, 200, 'Session refreshed');
+    Response::success(authSessionData(getAuthHeaders(), $jwt, $payload), null, 200, 'Session refreshed');
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
@@ -89,10 +85,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 // Generous (apps refresh in the background) but bounded per IP.
 RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('refresh_ip', getUserIP()), 120, 600));
 
-$headers = getAuthHeaders();
-$authHeader = $headers['authorization'] ?? null;
-if (!$authHeader || !str_starts_with($authHeader, 'Bearer ')) {
+$token = requestToken();
+if ($token === null) {
     Response::error('ERR_AUTH_002', 'Authorization header tidak ditemukan', 401);
 }
 
-refreshSession(decodeRefreshableToken(substr($authHeader, 7)));
+refreshSession(decodeRefreshableToken($token));

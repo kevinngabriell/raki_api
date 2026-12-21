@@ -43,28 +43,10 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
     $allowed_frequencies = ['daily', 'weekly', 'monthly'];
 
     if ($schema_name === null || $schema_name === "" || $qty === null || $qty < 1 || $bonus_nominal === null || $bonus_nominal < 1) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'POST',
-            'error_message' => 'schema_name, qty, bonus_nominal are required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'Schema name, qty, bonus nominal are required');
     }
 
     if (!in_array($frequency, $allowed_frequencies, true)) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'POST',
-            'error_message' => 'frequency must be one of: daily, weekly, monthly',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'frequency must be one of: daily, weekly, monthly');
     }
 
@@ -78,15 +60,6 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
 
     // Duplicates are looked for in THIS outlet and frequency only: another outlet having the same name or target was blocking this one.
     if (bonusSchemaExists($conn, $schema, (string)$company_id, $frequency, $schema_name, $qty)) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'POST',
-            'error_message' => 'Bonus schema has already exists in database',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(409, 'Bonus schema has already exists in database');
     }
 
@@ -102,15 +75,6 @@ function createBonusSchema($conn, $schema, $input, $username, $company_id){
         jsonResponse(201, 'New bonus schema has been created successfully', ['schema_name' => $schema_name]);
     } else {
         $insert_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create a new schema',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to create a new schema');
     }
 }
@@ -174,15 +138,6 @@ function getDetailBonusSchema($conn, $schema, $schema_id, $company_id){
         jsonResponse(200, 'Bonus schema found', $response);
     } else {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'warning',
-            'http_status'   => 404,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'GET',
-            'error_message' => 'Bonus schema not found',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(404, 'Bonus schema not found');
     }
 }
@@ -275,15 +230,6 @@ function updateBonusSchema($conn, $schema, $input, $username, $company_id){
         jsonResponse(200, 'Bonus schema updated successfully');
     } else {
         $update_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'PUT',
-            'error_message' => 'Failed to update schema',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to update schema');
     }
 }
@@ -312,15 +258,6 @@ function deleteBonusSchema($conn, $schema, $schema_id, $company_id){
         jsonResponse(200, 'Bonus schema deleted successfully');
     } else {
         $delete_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/bonus/schema.php',
-            'method'        => 'DELETE',
-            'error_message' => 'Failed to delete schema',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to delete schema');
     }
 }
@@ -372,32 +309,13 @@ try {
             deleteBonusSchema($conn, $schema, $schema_id, $token_company);
             break;
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/bonus/schema.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e){
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/bonus/schema.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

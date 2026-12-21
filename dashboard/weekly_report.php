@@ -31,31 +31,12 @@ try {
             break;
 
         default:
-            logApiError($conn, [
-                'error_level'     => 'error',
-                'http_status'     => 405,
-                'endpoint'        => '/dashboard/weekly_report.php',
-                'method'          => $method,
-                'error_message'   => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 } catch (Throwable $e) {
-    $conn = DB::conn();
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/dashboard/weekly_report.php',
-        'method'          => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message'   => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 ?>

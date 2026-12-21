@@ -68,8 +68,6 @@ try {
     jsonResponse(200, 'Session history fetched', $out);
 } catch (Throwable $e) {
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError(DB::conn(), ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/session/history.php', 'method' => 'GET',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
-        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }

@@ -4,14 +4,9 @@
 //   php notification/wa_recap_cron.php   (CLI; HTTP only with CRON_HTTP_ENABLED=1 + X-Cron-Secret header)
 // last_sent_date makes it send once per day per outlet.
 require_once __DIR__ . '/wa_recap_lib.php';
+require_once __DIR__ . '/../core/Cron.php';
 
-if (php_sapi_name() !== 'cli') {
-    header('Content-Type: application/json');
-    requireCronSecret(); // A1-033
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        jsonResponse(405, 'Method not allowed. Use GET.');
-    }
-}
+cronHttpGuard();
 
 $conn = DB::conn();
 $schema = DB_SCHEMA;

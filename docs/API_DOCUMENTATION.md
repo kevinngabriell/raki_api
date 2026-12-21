@@ -2706,7 +2706,7 @@ Create a new supply order. Triggers a WhatsApp notification to the receiving com
 
 Update supply order status and optionally add shipping information.
 
-**Auth:** Bearer Token. Alur status: `pending → approved\|rejected`, `approved → processing\|cancelled`, `processing → shipped\|cancelled`, `shipped → completed`. Hanya pusat yang boleh semua perubahan; outlet hanya boleh menyelesaikan (`completed`) order `shipped` miliknya. Perpindahan yang tidak sah → **409** `invalid_transition` (`details.from` = status sekarang); status sudah berubah oleh orang lain → **409** `status_changed`. `reason` (maks 500 karakter) wajib untuk `rejected` dan `cancelled` (422) dan dicatat di riwayat order.
+**Auth:** Bearer Token. Alur status: `pending → approved\|rejected\|cancelled`, `approved → processing\|cancelled`, `processing → shipped\|cancelled`, `shipped → completed`. Hanya pusat yang boleh semua perubahan; outlet pemesan hanya boleh menyelesaikan (`completed`) order `shipped` miliknya dan membatalkan (`cancelled`) order miliknya selama `pending` atau `approved` (belum diproses). `pending → cancelled` hanya untuk outlet; pusat memakai `rejected`. Perpindahan yang tidak sah → **409** `invalid_transition` (`details.from` = status sekarang); status sudah berubah oleh orang lain → **409** `status_changed`. `reason` (maks 500 karakter) wajib untuk `rejected` dan `cancelled` (422) dan dicatat di riwayat order.
 
 **Request Body:**
 
@@ -2907,6 +2907,8 @@ Referensi ringkas untuk endpoint yang belum punya bagian sendiri di atas. Semua 
 | Endpoint | Auth | Fungsi |
 |---|---|---|
 | `POST /account/refresh.php` | Bearer (boleh sudah kedaluwarsa, maks 30 hari) | Menukar token menjadi token baru 8 jam. Respons `{ token, expires_in, user: { iat, exp, username, company_id, role } }`. Rincian: `docs/SESSION_REFRESH.md`. |
+| `POST /account/logout.php` | Bearer atau cookie sesi (boleh sudah kedaluwarsa) | Mencabut sesi ini di server: token ini dan token hasil refresh-nya ditolak (401 `reason = revoked`). Perangkat lain tidak terpengaruh. Respons `{ revoked }`; `false` bila migrasi 027 belum diterapkan. |
+| Cookie sesi | semua endpoint ber-auth | Dengan header `X-Raki-Auth: cookie`, login/refresh menaruh token di cookie `HttpOnly` (tanpa `token` di body) dan cookie itu diterima sebagai pengganti `Authorization`. Lihat `docs/SESSION_REFRESH.md`. |
 | `POST /account/sso.php` | Publik (assertion dari Movira Core) | Body `{ assertion }`. Mengeluarkan token yang sama dengan `account/login.php` dengan aturan status akun yang sama. |
 | `GET /account/cashiers.php?company_id` | Manager | Akun yang melakukan penjualan di outlet: `[{ username, full_name, kind: "outlet"\|"abang", account_status }]` (filter Kasir di Transaksi). |
 | `GET\|POST\|PATCH /account/company_code.php` | GET: Owner atau Mitra (outlet sendiri); POST/PATCH: Owner | GET `?company_id` kode saat ini dan statusnya. POST `{ company_id }` membuat kode baru, kode lama langsung tidak berlaku. PATCH `{ company_id, is_active }` menyala/matikan kode. |

@@ -263,11 +263,7 @@ function validateOTP($conn, array $input)
         'company_id' => $company_id,
     ]);
 
-    Response::success([
-        'token' => $jwt,
-        'expires_in' => $expirationTime,
-        'user' => $payload,
-    ], null, 200, 'Login successful');
+    Response::success(authSessionData(getAuthHeaders(), $jwt, $payload), null, 200, 'Login successful');
 }
 
 switch ($_SERVER['REQUEST_METHOD']) {

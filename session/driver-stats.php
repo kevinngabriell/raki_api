@@ -173,15 +173,6 @@ $schema = DB_SCHEMA;
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method !== 'GET') {
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 405,
-        'endpoint'        => '/session/driver-stats.php',
-        'method'          => $method,
-        'error_message'   => 'Method Not Allowed',
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
-    ]);
     jsonResponse(405, 'Method Not Allowed');
 }
 

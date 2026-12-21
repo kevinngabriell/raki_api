@@ -168,14 +168,6 @@ function getUserProfile($conn, $username) {
     $stmt->close();
 
     if (!$result) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/account/profile.php',
-            'method'          => 'GET',
-            'error_message'   => 'DB query failed',
-            'user_identifier' => $username,
-        ]);
         jsonResponse(500, 'Internal Server Error');
     }
 
@@ -225,14 +217,6 @@ function updateUserProfile($conn, $decoded, $input) {
         RateLimiter::enforce(RateLimiter::blocked($pwKey, 5, 900));
         if (authPasswordCheck($conn, $password, (string)$current['password']) === 'fail') {
             RateLimiter::enforce(RateLimiter::hit($pwKey, 5, 900));
-            logApiError($conn, [
-                'error_level'     => 'warning',
-                'http_status'     => 403,
-                'endpoint'        => '/account/profile.php',
-                'method'          => 'PATCH',
-                'error_message'   => 'Wrong current_password on profile update',
-                'user_identifier' => $tokenUsername,
-            ]);
             // 403, not 401: the token is fine, and 401 would sign the app out.
             jsonResponse(403, 'Password saat ini salah');
         }
@@ -312,9 +296,13 @@ function updateUserProfile($conn, $decoded, $input) {
 
     if (isset($changes['username'])) {
         // New username, same company/role, and the same session start so the 30-day cap of the login still applies.
-        [$newJwt, $newPayload] = authIssueToken($changes['username'], $decoded->company_id ?? null, $decoded->role ?? null, (int)($decoded->ses ?? $decoded->iat ?? time()), (string)$current['user_id']);
-        $response['token']      = $newJwt;
-        $response['expires_in'] = $newPayload['exp'];
+        [$newJwt, $newPayload] = authIssueToken($changes['username'], $decoded->company_id ?? null, $decoded->role ?? null, (int)($decoded->ses ?? $decoded->iat ?? time()), (string)$current['user_id'], authSessionId($decoded));
+        $session = authSessionData(getAuthHeaders(), $newJwt, $newPayload);
+        $response['expires_in'] = $session['expires_in'];
+        $response['session']    = $session['user']; // `user` below is the profile row
+        if (isset($session['token'])) {
+            $response['token'] = $session['token'];
+        }
     }
 
     $stmt = $conn->prepare("SELECT user_id, username, account_status, app_id, app_role_id, company_id,

@@ -34,6 +34,20 @@ function accessIsManager(object $decoded): bool {
     return accessIsOwner($decoded) || accessIsMitra($decoded);
 }
 
+/**
+ * Owner-only rule for managing the menu module (menu, category, package, ingredient, UOM). MENU_MANAGER_ROLE_IDS (comma-separated
+ * role ids) replaces the default for a deployment that lets another role manage the menu.
+ */
+function isMenuManager(object $decoded): bool {
+    $roles = array_filter(array_map('trim', explode(',', $_ENV['MENU_MANAGER_ROLE_IDS'] ?? ACCESS_ROLE_OWNER)));
+    return in_array($decoded->role ?? '', $roles, true);
+}
+
+/** Mitra/Franchise may read the full menu catalog (GET show_all), never change it. */
+function isMenuReader(object $decoded): bool {
+    return accessIsMitra($decoded);
+}
+
 /** Company ids the user may act on. */
 function accessCompanyIds(mysqli $conn, object $decoded): array {
     $own = (string)($decoded->company_id ?? '');

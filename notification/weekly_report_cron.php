@@ -6,32 +6,14 @@ require_once __DIR__ . '/../general.php';
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../log.php';
 require_once __DIR__ . '/email.php';
-require_once __DIR__ . '/cron_lib.php';
+require_once __DIR__ . '/../core/Cron.php';
 require_once __DIR__ . '/../dashboard/weekly_report_data.php';
 require_once __DIR__ . '/weekly_report_email.php';
 
-// ── Context detection ─────────────────────────────────────────────────────────
-
-$isCli  = php_sapi_name() === 'cli';
-$isHttp = !$isCli
-    && isset($_SERVER['SCRIPT_FILENAME'])
-    && basename($_SERVER['SCRIPT_FILENAME']) === basename(__FILE__);
-
-if (!$isCli && !$isHttp) {
+if (cronRunMode(__FILE__) === null) {
     return;
 }
-
-// ── HTTP guard: require cron secret to avoid public access ────────────────────
-
-if ($isHttp) {
-    header('Content-Type: application/json');
-
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        jsonResponse(405, 'Method not allowed.');
-    }
-
-    requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
-}
+cronHttpGuard();
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
@@ -42,9 +24,7 @@ $conn   = DB::conn();
 $schema = DB_SCHEMA;
 $appId  = ACCOUNT_RAKI_APP_ID;
 
-if ($isCli) {
-    echo '[' . $now->format('Y-m-d H:i:s') . '] Weekly report cron started' . PHP_EOL;
-}
+cronLog($now, 'Weekly report cron started');
 
 // ── Resolve date range: previous Mon–Sun ──────────────────────────────────────
 
@@ -57,9 +37,7 @@ $lastMonday->modify('-6 days');
 $startDate = $lastMonday->format('Y-m-d');
 $endDate   = $lastSunday->format('Y-m-d');
 
-if ($isCli) {
-    echo '[' . $now->format('Y-m-d H:i:s') . '] Period: ' . $startDate . ' → ' . $endDate . PHP_EOL;
-}
+cronLog($now, 'Period: ' . $startDate . ' → ' . $endDate);
 
 // ── Fetch business owner users with email ─────────────────────────────────────
 
@@ -78,25 +56,6 @@ $sql = "SELECT
         ORDER BY au.company_id";
 
 $stmt = $conn->prepare($sql);
-if (!$stmt) {
-    $msg = 'Failed to prepare owner query.';
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/notification/weekly_report_cron.php',
-        'method'          => '',
-        'error_message'   => 'Failed to prepare owner query',
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
-    if ($isCli) {
-        echo '[' . $now->format('Y-m-d H:i:s') . '] ERROR: ' . $msg . PHP_EOL;
-    } else {
-        jsonResponse(500, $msg);
-    }
-    exit;
-}
-
 $stmt->bind_param('s', $appId);
 $stmt->execute();
 $result  = $stmt->get_result();
@@ -108,18 +67,9 @@ while ($row = $result->fetch_assoc()) {
 $stmt->close();
 
 if (empty($targets)) {
-    $msg = 'No verified business owner users with email found.';
-    if ($isCli) {
-        echo '[' . $now->format('Y-m-d H:i:s') . '] WARNING: ' . $msg . PHP_EOL;
-    } else {
-        jsonResponse(404, $msg);
-    }
-    exit;
+    cronNothingToDo($now, 'No verified business owner users with email found.');
 }
-
-if ($isCli) {
-    echo '[' . $now->format('Y-m-d H:i:s') . '] Found ' . count($targets) . ' recipient(s)' . PHP_EOL;
-}
+cronLog($now, 'Found ' . count($targets) . ' recipient(s)');
 
 // ── Send report to each owner ─────────────────────────────────────────────────
 
@@ -131,22 +81,18 @@ foreach ($targets as $user) {
     $email         = $user['email'];
     $companyId     = $user['company_id'];
 
-    if ($isCli) {
-        echo '[' . $now->format('Y-m-d H:i:s') . '] Sending to ' . $email . ' (company: ' . $companyId . ')' . PHP_EOL;
-    }
+    cronLog($now, 'Sending to ' . $email . ' (company: ' . $companyId . ')');
 
     // B19 / A3-027: an Owner of the Pusat (head office) company gets the summary of every outlet in one email (an empty company
     // id means "all outlets except the test company", see buildWeeklyReportData). Any other Owner gets only their own company.
     $reportCompany = (string)$companyId === accessPusatCompanyId() ? null : $companyId;
-    if ($isCli && $reportCompany === null) {
-        echo '[' . $now->format('Y-m-d H:i:s') . '] ' . $email . ' is Pusat: report covers all outlets' . PHP_EOL;
+    if ($reportCompany === null) {
+        cronLog($now, $email . ' is Pusat: report covers all outlets');
     }
 
     // Once per owner per reported week (A3-025): this script has no day or hour guard, so a repeated call must not email again.
     if (!cronClaim($conn, $schema, 'weekly_report_email', (string)$user['user_id'], $startDate)) {
-        if ($isCli) {
-            echo '[' . $now->format('Y-m-d H:i:s') . '] ' . $email . ': already sent for ' . $startDate . PHP_EOL;
-        }
+        cronLog($now, '' . $email . ': already sent for ' . $startDate);
         $results[] = ['email' => $email, 'company_id' => $companyId, 'success' => true, 'skipped' => 'already_sent', 'error' => null];
         continue;
     }
@@ -159,10 +105,7 @@ foreach ($targets as $user) {
         cronRelease($conn, $schema, 'weekly_report_email', (string)$user['user_id'], $startDate);
     }
 
-    if ($isCli) {
-        $label = $result['success'] ? 'OK' : 'FAILED — ' . ($result['error'] ?? 'unknown');
-        echo '[' . $now->format('Y-m-d H:i:s') . '] ' . $email . ': ' . $label . PHP_EOL;
-    }
+    cronLog($now, $email . ': ' . ($result['success'] ? 'OK' : 'FAILED — ' . ($result['error'] ?? 'unknown')));
 
     $results[] = [
         'email'      => $email,
@@ -172,17 +115,7 @@ foreach ($targets as $user) {
     ];
 }
 
-// ── Output ────────────────────────────────────────────────────────────────────
-
-if ($isCli) {
-    echo '[' . $now->format('Y-m-d H:i:s') . '] Done. Overall success: ' . ($anySuccess ? 'YES' : 'NO') . PHP_EOL;
-} else {
-    $statusCode = $anySuccess ? 200 : 500;
-    jsonResponse($statusCode, $anySuccess ? 'Weekly reports sent.' : 'All sends failed.', [
-        'period'  => ['start' => $startDate, 'end' => $endDate],
-        'results' => $results,
-    ]);
-}
-
-exit;
-?>
+cronFinish($now, $anySuccess, 'Weekly reports sent.', 'All sends failed.', [
+    'period'  => ['start' => $startDate, 'end' => $endDate],
+    'results' => $results,
+]);

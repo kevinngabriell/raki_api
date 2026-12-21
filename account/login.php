@@ -118,11 +118,7 @@ function login(array $input){
     // A1-027: structured trail of successful logins (who, when, from which IP). Never throws.
     auditLog($conn, ['username' => $row['username'], 'role' => $row['app_role_id'], 'company_id' => $row['company_id']], 'login.success', 'user', (string)$row['user_id']);
 
-    Response::success([
-        'token' => $jwt,
-        'expires_in' => $payload['exp'],
-        'user' => $payload,
-    ], null, 200, 'Login successful');
+    Response::success(authSessionData(getAuthHeaders(), $jwt, $payload), null, 200, 'Login successful');
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {

@@ -7,58 +7,7 @@ require_once '../config.php';
 require_once '../log.php';
 require_once '../notification/notification.php';
 require_once '../notification/feed.php';
-
-// Supply order helpers -----------------------------------------------------------------------------
-
-const SUPPLY_NEXT_STATUS = [
-    'pending'    => ['approved', 'rejected'],
-    'approved'   => ['processing', 'cancelled'],
-    'processing' => ['shipped', 'cancelled'],
-    'shipped'    => ['completed'],
-];
-
-/** Pure: may `$actor` move an order from `$from` to `$to`? $actor is 'pusat' or 'outlet'. Returns an error message or null. */
-function supplyTransitionError(string $from, string $to, string $actor): ?string {
-    if (!in_array($to, SUPPLY_NEXT_STATUS[$from] ?? [], true)) {
-        return "Status order tidak bisa berubah dari $from ke $to";
-    }
-    if ($to !== 'completed' && $actor !== 'pusat') {
-        return 'Hanya pusat yang bisa mengubah status ini';
-    }
-    return null;
-}
-
-/** payments + bill of orders: order_id => ['payments' => [...], 'paid' => int]. */
-function supplyPaymentsFor(mysqli $conn, string $schema, array $orderIds): array {
-    if (!$orderIds) return [];
-    [$in, $types] = accessInList($orderIds);
-    $stmt = $conn->prepare("SELECT supply_order_id, amount, paid_on, method, recorded_by, proof_url FROM {$schema}.supply_payment WHERE supply_order_id IN ($in) ORDER BY paid_on, created_at");
-    $stmt->bind_param($types, ...$orderIds);
-    $stmt->execute();
-    $out = [];
-    $storage = null;
-    foreach ($stmt->get_result() as $r) {
-        // Proofs are private: hand out a link that expires, never the stored URL (A3-029).
-        if ($r['proof_url']) {
-            try {
-                $storage ??= ObjectStorage::fromEnv();
-                $r['proof_url'] = DirectUpload::readUrl($storage, $r['proof_url']);
-            } catch (Throwable $e) {
-                error_log('supplyPaymentsFor: ' . $e->getMessage());
-            }
-        }
-        $out[$r['supply_order_id']]['payments'][] = ['amount' => (int)$r['amount'], 'paid_on' => $r['paid_on'], 'method' => $r['method'], 'recorded_by' => $r['recorded_by'], 'proof_url' => $r['proof_url']];
-        $out[$r['supply_order_id']]['paid'] = ($out[$r['supply_order_id']]['paid'] ?? 0) + (int)$r['amount'];
-    }
-    $stmt->close();
-    return $out;
-}
-
-/** Companies of the caller that may see an order (as the ordering outlet or as pusat). */
-function supplyOrderVisible(mysqli $conn, object $decoded, array $order): bool {
-    $mine = accessCompanyIds($conn, $decoded);
-    return in_array($order['from_company_id'], $mine, true) || in_array($order['to_company_id'], $mine, true);
-}
+require_once __DIR__ . '/lib.php';
 
 function createOrderTransaction($conn, $schema, $input, $username){
     $coreSchema = MOVIRA_CORE_SCHEMA;
@@ -138,10 +87,7 @@ function createOrderTransaction($conn, $schema, $input, $username){
             'unit_price'    => (float)$ing['price'],
         ];
     }
-    $total_amount = 0.0;
-    foreach ($prepared_items as $pi) {
-        $total_amount += round($pi['qty'] * $pi['unit_price']); // whole rupiah per line, so the order total is the sum of what the lines say
-    }
+    $total_amount = supplyOrderTotal($prepared_items);
 
     $generateId = function ($prefix = '') {
         return $prefix . bin2hex(random_bytes(8));
@@ -227,65 +173,8 @@ function createOrderTransaction($conn, $schema, $input, $username){
 
         mysqli_commit($conn);
 
-        notificationCreate($conn, $schema, $to_company_id, 'supply_order', 'Order supply baru', "Order {$order_code} masuk dari outlet.", 'supply_order', $supply_order_id, $username);
-
-        $ownerPhone      = '';
-        $fromCompanyName = '';
-
-        $sqlPhone = "SELECT pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?";
-        $stmtPhone = $conn->prepare($sqlPhone);
-        if ($stmtPhone) {
-            $stmtPhone->bind_param('s', $to_company_id);
-            if ($stmtPhone->execute()) {
-                $resultPhone = $stmtPhone->get_result();
-                if ($rowPhone = $resultPhone->fetch_assoc()) {
-                    $ownerPhone = preg_replace('/[^0-9]/', '', (string)$rowPhone['pic_contact']);
-                }
-            }
-            $stmtPhone->close();
-        }
-
-        $sqlFrom = "SELECT company_name FROM {$coreSchema}.app_company WHERE company_id = ?";
-        $stmtFrom = $conn->prepare($sqlFrom);
-        if ($stmtFrom) {
-            $stmtFrom->bind_param('s', $from_company_id);
-            if ($stmtFrom->execute()) {
-                $resFrom = $stmtFrom->get_result();
-                if ($rowFrom = $resFrom->fetch_assoc()) {
-                    $fromCompanyName = $rowFrom['company_name'];
-                }
-            }
-            $stmtFrom->close();
-        }
-
-        if (!empty($ownerPhone)) {
-            $chatId = $ownerPhone . '@c.us';
-            $requestedAtDisplay = date('d-m-Y H:i', strtotime($now));
-
-            $text = "Halo, tim *Raki*\n\n"
-                . "Ada permintaan suplai baru dari mitra *" . waText($fromCompanyName) . "*.\n\n"
-                . "*Kode Order:* {$order_code}\n"
-                . "*Tgl Permintaan:* {$requestedAtDisplay}\n"
-                . "*Jumlah Item:* {$item_count} jenis\n"
-                . "*Total Kuantitas:* {$total_qty} unit\n\n"
-                . (!empty($notes)
-                    ? "*Catatan dari mitra:*\n\"" . waText($notes) . "\"\n\n"
-                    : ""
-                )
-                . "Silakan dicek dan diproses melalui *Dashboard Raki* pada menu *Supply Order*.\n\n"
-                . "Terima kasih dan semangat selalu!";
-
-            // A2-038 / A3-019: queued (retried by scripts/wa_outbox.php) and tried right after the answer. Sent inline only when the outbox is not available.
-            require_once __DIR__ . '/../core/WaOutbox.php';
-            if (waOutboxEnqueue($conn, $schema, $chatId, $text, 'supply_order', (string)$to_company_id, 'supply_order:' . $supply_order_id)) {
-                waOutboxSendAfterResponse($conn, $schema);
-            } else {
-                $result = sendWhatsAppText($chatId, $text);
-                if (!$result['success']) {
-                    error_log('Gagal kirim WhatsApp: ' . ($result['raw'] ?? ''));
-                }
-            }
-        }
+        supplyNotifyNewOrder($conn, $schema, ['supply_order_id' => $supply_order_id, 'order_code' => $order_code, 'from_company_id' => $from_company_id,
+            'to_company_id' => $to_company_id, 'item_count' => $item_count, 'total_qty' => $total_qty, 'notes' => $notes, 'requested_at' => $now], $username);
 
         jsonResponse(201, 'Supply order created successfully', [
             'supply_order_id' => $supply_order_id,
@@ -547,67 +436,16 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
     if ($transitionError !== null) {
         jsonResponse(409, $transitionError, ['reason' => 'invalid_transition', 'from' => $current['status']]);
     }
+    // Cancelling as the outlet is only for the ordering side: other pusat staff can see the order but must not cancel it.
+    if ($status === 'cancelled' && !$isPusat && !in_array($current['from_company_id'], accessCompanyIds($conn, $actor), true)) {
+        jsonResponse(403, 'Hanya outlet pemesan atau pusat yang bisa membatalkan order ini');
+    }
     $reason = isset($input['reason']) ? mb_substr(trim((string)$input['reason']), 0, 500) : '';
     if (in_array($status, ['rejected', 'cancelled'], true) && $reason === '') {
         jsonResponse(422, 'Alasan wajib diisi untuk menolak atau membatalkan order');
     }
 
-    $setParts = [];
-    $setTypes = '';
-    $setValues = [];
-
-    $setParts[] = "status = ?";
-    $setTypes .= 's';
-    $setValues[] = $status;
-
-    $setParts[] = "updated_by = ?";
-    $setTypes .= 's';
-    $setValues[] = $username;
-
-    $setParts[] = "updated_at = ?";
-    $setTypes .= 's';
-    $setValues[] = $now;
-
-    if (!is_null($shipping_cost_val)) {
-        $setParts[] = "shipping_cost = ?";
-        $setTypes .= 'i';
-        $setValues[] = $shipping_cost_val;
-    }
-    if (!is_null($shipping_awb_val)) {
-        $setParts[] = "shipping_awb = ?";
-        $setTypes .= 's';
-        $setValues[] = $shipping_awb_val;
-    }
-    if (!is_null($shipping_company_val)) {
-        $setParts[] = "shipping = ?";
-        $setTypes .= 's';
-        $setValues[] = $shipping_company_val;
-    }
-
-    foreach (['processing' => 'processing_at', 'shipped' => 'shipped_at', 'rejected' => 'rejected_at', 'cancelled' => 'cancelled_at'] as $st => $col) {
-        if ($status === $st) {
-            $setParts[] = "$col = ?";
-            $setTypes .= 's';
-            $setValues[] = $now;
-        }
-    }
-    if ($reason !== '') {
-        $setParts[] = "reason = ?";
-        $setTypes .= 's';
-        $setValues[] = $reason;
-    }
-    if ($status === 'approved') {
-        $setParts[] = "approved_at = ?";
-        $setTypes .= 's';
-        $setValues[] = $now;
-    }
-    if ($status === 'completed') {
-        $setParts[] = "completed_at = ?";
-        $setTypes .= 's';
-        $setValues[] = $now;
-    }
-
-    $setClause = implode(', ', $setParts);
+    [$setClause, $setTypes, $setValues] = supplyStatusUpdate($status, $username, $now, $shipping_cost_val, $shipping_awb_val, $shipping_company_val, $reason);
     $allTypes = $setTypes . 'ss';
     $allValues = array_merge($setValues, [$order_id, $current['status']]);
 
@@ -618,15 +456,6 @@ function updateOrderStatus($conn, $schema, $input, $username, $company_id){
 
     if (!$update_stmt->execute()) {
         $update_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/supply/order.php',
-            'method'        => 'PUT',
-            'error_message' => 'Failed to update supply order status',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to update supply order status');
     }
 
@@ -705,32 +534,13 @@ try {
             jsonResponse(405, 'Method DELETE not implemented');
             break;
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/supply/order.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e){
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/supply/order.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

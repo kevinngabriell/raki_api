@@ -338,15 +338,6 @@ $result = sendWeeklyReportEmail($conn, $schema, $to, $recipient_name, $company_i
 if ($result['success']) {
     jsonResponse(200, 'Weekly report email sent successfully.');
 } else {
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/notification/weekly_report_email.php',
-        'method'          => 'POST',
-        'error_message'   => $result['error'] ?? 'Unknown SMTP error',
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $company_id ?? null,
-    ]);
     jsonResponse(500, 'Failed to send email.');
 }
 

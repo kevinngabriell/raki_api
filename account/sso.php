@@ -63,11 +63,7 @@ function sso_login($conn, array $input){
         'company_id' => $row['company_id'],
     ]);
 
-    Response::success([
-        'token' => $jwt,
-        'expires_in' => $expirationTime,
-        'user' => $payload,
-    ], null, 200, 'Login successful');
+    Response::success(authSessionData(getAuthHeaders(), $jwt, $payload), null, 200, 'Login successful');
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
