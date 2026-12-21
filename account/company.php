@@ -31,15 +31,6 @@ function getCompanyDetails($conn, $company_id, $username, object $decoded){
         ];
         jsonResponse(200, 'Company found', $response);
     } else {
-        logApiError($conn, [
-            'error_level'   => 'warning',
-            'http_status'   => 404,
-            'endpoint'      => '/account/company.php',
-            'method'        => 'GET',
-            'error_message' => 'Company not found',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(404, 'Company not found');
     }
 }
@@ -69,15 +60,7 @@ try {
     $conn = DB::conn();
 
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/company.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

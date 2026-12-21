@@ -55,22 +55,26 @@ set_error_handler(function (int $severity, string $message, string $file, int $l
 require_once __DIR__ . '/vendor/autoload.php';
 require_once __DIR__ . '/config.php';
 
-if (!$isCli) {
-    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+/** Origins that may call the API from a browser (CORS), also the only ones whose session cookie is accepted. */
+function corsAllowedOrigins(): array {
     // The apps are Capacitor shells (capacitor://localhost, https://localhost) plus the web dashboard. localhost:3000 is a dev
     // convenience only; a production box with an empty CORS_ALLOWED_ORIGINS gets just the native app origins (A1-023, A1-038).
-    $corsDefault = APP_ENV === 'production' ? 'capacitor://localhost,https://localhost' : 'http://localhost:3000,capacitor://localhost,https://localhost';
-    $corsRaw = trim((string)($_ENV['CORS_ALLOWED_ORIGINS'] ?? ''));
-    $allowed_origins = array_values(array_filter(array_map('trim', explode(',', $corsRaw !== '' ? $corsRaw : $corsDefault))));
+    $default = APP_ENV === 'production' ? 'capacitor://localhost,https://localhost' : 'http://localhost:3000,capacitor://localhost,https://localhost';
+    $raw = trim((string)($_ENV['CORS_ALLOWED_ORIGINS'] ?? ''));
+    return array_values(array_filter(array_map('trim', explode(',', $raw !== '' ? $raw : $default))));
+}
 
-    // No Allow-Credentials: auth is a Bearer header, there are no cookies (A1-038).
-    if (in_array($origin, $allowed_origins, true)) {
+if (!$isCli) {
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+    // Allow-Credentials only for listed origins (never "*"): the dashboard sends its session cookie (D1-006).
+    if (in_array($origin, corsAllowedOrigins(), true)) {
         header("Access-Control-Allow-Origin: $origin");
+        header("Access-Control-Allow-Credentials: true");
     }
     header("Vary: Origin");
 
     header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Origin, Accept, X-Request-ID, X-Idempotency-Key");
+    header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, Origin, Accept, X-Request-ID, X-Idempotency-Key, X-Raki-Auth");
     header("Access-Control-Max-Age: 600");
 
     if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
@@ -229,17 +233,6 @@ function normalizeDateTimeOrNull($s) {
     return null;
 }
 
-/** Owner-only rule for managing the menu module (menu, category, package). Role ids: MENU_MANAGER_ROLE_IDS, comma-separated. */
-function isMenuManager(object $decoded): bool {
-    $roles = array_filter(array_map('trim', explode(',', $_ENV['MENU_MANAGER_ROLE_IDS'] ?? 'app_role6902bbb67a429')));
-    return in_array($decoded->role ?? '', $roles, true);
-}
-
-/** Mitra/Franchise may read the full menu catalog (GET show_all), never change it. */
-function isMenuReader(object $decoded): bool {
-    return ($decoded->role ?? '') === ACCESS_ROLE_MITRA;
-}
-
 /**
  * An empty LIST answers 404 on purpose (owner decision, A3-036): "200 with []" would claim there is data. The body carries
  * reason "empty_list" so a client can tell "nothing yet" from a wrong id/URL. Clients (dashboard lib/paginate.ts, lib/api.ts
@@ -247,20 +240,6 @@ function isMenuReader(object $decoded): bool {
  */
 function jsonEmptyList(string $message): never {
     jsonResponse(404, $message, ['reason' => 'empty_list']);
-}
-
-/** Logs (via log.php) and sends an error response. */
-function apiReject($conn, string $endpoint, string $method, ?string $username, int $status, string $message): never {
-    logApiError($conn, [
-        'error_level'   => $status >= 500 ? 'error' : 'warning',
-        'http_status'   => $status,
-        'endpoint'      => $endpoint,
-        'method'        => $method,
-        'error_message' => $message,
-        'user_identifier' => $username,
-        'company_id'      => null,
-    ]);
-    jsonResponse($status, $message);
 }
 
 /** Runs a "SELECT COUNT(...) ... WHERE x = ?" style query with one string parameter. */
@@ -518,15 +497,16 @@ function getAuthHeaders(): array {
     return array_change_key_case($rawHeaders, CASE_LOWER);
 }
 
-function requireAuth(): object {
-    $headers = getAuthHeaders();
-    $authHeader = $headers['authorization'] ?? null;
+/** The token of the current request (Bearer header or session cookie), or null. */
+function requestToken(): ?string {
+    return authRequestToken(getAuthHeaders(), $_COOKIE, (string)($_SERVER['HTTP_ORIGIN'] ?? ''), corsAllowedOrigins());
+}
 
-    if (!$authHeader || !str_starts_with($authHeader, 'Bearer ')) {
+function requireAuth(): object {
+    $token = requestToken();
+    if ($token === null) {
         Response::error('ERR_AUTH_002', 'Authorization header tidak ditemukan', 401);
     }
-
-    $token = substr($authHeader, 7);
 
     try {
         $decoded = Firebase\JWT\JWT::decode($token, new Firebase\JWT\Key($_ENV['JWT_SECRET'], 'HS256'));
@@ -572,7 +552,7 @@ function requireActiveAccount(object $decoded): void {
     if (accountStatusBlockMessage($row['account_status'] ?? null, true) !== null) {
         Response::error('ERR_AUTH_002', 'Akun kamu nonaktif. Hubungi admin RAKI.', 401, ['reason' => 'inactive']);
     }
-    if (authTokenRevoked($decoded, $row)) {
+    if (authTokenRevoked($decoded, $row) || authSessionRevoked(DB::conn(), DB_SCHEMA, $decoded)) {
         Response::error('ERR_AUTH_002', 'Sesi sudah berakhir. Silakan login ulang.', 401, ['reason' => 'revoked']);
     }
 

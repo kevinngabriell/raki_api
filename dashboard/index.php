@@ -9,30 +9,12 @@ require_once '../transaction/lib.php';
 
 function getPaymentMethodSummary($conn, $schema, $company_id, $start_date, $end_date, $username){
     if (!$company_id || !$start_date || !$end_date) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'company_id, start_date, and end_date parameters are required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'company_id, start_date, and end_date parameters are required');
     }
 
     $stmt = $conn->prepare("CALL {$schema}.GetPaymentMethodSummary(?, ?, ?)");
 
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for GetPaymentMethodSummary: ' . $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -104,15 +86,6 @@ function getCompanyOutletSnapshot($conn, $schema, $company_id){
 function getAllOutletsSummary($conn, $schema, $token_username, $token_role, $token_company_id, $username){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     if (!$token_company_id) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'company_id not found in token',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $token_company_id ?? null,
-        ]);
         jsonResponse(422, 'company_id not found in token');
     }
 
@@ -131,15 +104,6 @@ function getDashboard($conn, $schema, $company_id, $username){
     $coreSchema = MOVIRA_CORE_SCHEMA;
     //Check is company id parameter exists or not
     if (!$company_id) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Company ID parameters is required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'Company ID parameters is required');
     }
 
@@ -152,15 +116,6 @@ function getDashboard($conn, $schema, $company_id, $username){
     $stmt1 = $conn->prepare($sql1);
 
     if(!$stmt1){ 
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for revenue this month : ' . $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement'); 
     }
 
@@ -174,15 +129,6 @@ function getDashboard($conn, $schema, $company_id, $username){
     $stmt2 = $conn->prepare($sql2);
 
     if(!$stmt2){ 
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for total cups this month : ' . $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement'); 
     }
     $stmt2->bind_param('sss', $company_id, $start_month, $next_month);
@@ -201,15 +147,6 @@ function getDashboard($conn, $schema, $company_id, $username){
     $stmtToday = $conn->prepare($sqlToday);
 
     if(!$stmtToday){
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for today summary : ' . $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -248,15 +185,6 @@ function getDashboard($conn, $schema, $company_id, $username){
     $stmt4 = $conn->prepare($sql4);
 
     if(!$stmt4){ 
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for top 3 menus : ' . $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement'); 
     }
 
@@ -280,15 +208,6 @@ function getDashboard($conn, $schema, $company_id, $username){
     $stmt5 = $conn->prepare($sql5);
 
     if(!$stmt5){ 
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/index.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement for performance per menus : ' . $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement'); 
     }
 
@@ -348,15 +267,6 @@ try {
             }
             break;
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/dashboard/index.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
@@ -365,17 +275,7 @@ try {
     $conn = DB::conn();
 
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/dashboard/index.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

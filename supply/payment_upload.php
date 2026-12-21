@@ -24,8 +24,6 @@ try {
 } catch (ApiException $e) {
     throw $e;
 } catch (Throwable $e) {
-    logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/supply/payment_upload.php', 'method' => 'POST',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
-        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }

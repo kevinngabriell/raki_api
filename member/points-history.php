@@ -12,15 +12,6 @@ function getPointsHistory($conn, $schema, $username, $company_id, array $params)
     $stmtUser = $conn->prepare("SELECT user_id FROM {$coreSchema}.app_user WHERE username = ? AND app_id = ? LIMIT 1");
 
     if (!$stmtUser) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/points-history.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for user lookup',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -55,15 +46,6 @@ function getPointsHistory($conn, $schema, $username, $company_id, array $params)
 
     $stmtCount = $conn->prepare($sqlCount);
     if (!$stmtCount) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/points-history.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for count',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
     $stmtCount->bind_param($bindTypes, ...$bindVals);
@@ -93,15 +75,6 @@ function getPointsHistory($conn, $schema, $username, $company_id, array $params)
 
     $stmtData = $conn->prepare($sqlData);
     if (!$stmtData) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/points-history.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for data query',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
     $stmtData->bind_param($bindTypes2, ...$bindVals2);
@@ -133,34 +106,13 @@ try {
             getPointsHistory($conn, $schema, $decoded->username, $decoded->company_id, $_GET);
             break;
         default:
-            logApiError($conn, [
-                'error_level'     => 'error',
-                'http_status'     => 405,
-                'endpoint'        => '/member/points-history.php',
-                'method'          => $method,
-                'error_message'   => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
-
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/member/points-history.php',
-        'method'          => '',
-        'error_message'   => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

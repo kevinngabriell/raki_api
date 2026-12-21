@@ -8,15 +8,6 @@ require_once '../log.php';
 
 function createIngredientCategory($conn, $schema, $input, $username) {
     if (!isset($input['category_name'])) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/menu/ingredient_category.php',
-            'method'        => 'POST',
-            'error_message' => 'Missing required fields (category_name)',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Missing required fields (category_name)');
     }
 
@@ -24,15 +15,6 @@ function createIngredientCategory($conn, $schema, $input, $username) {
 
     $stmt = $conn->prepare("SELECT category_id FROM {$schema}.ingredient_category WHERE category_name = ?");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/menu/ingredient_category.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
     $stmt->bind_param('s', $category_name);
@@ -41,15 +23,6 @@ function createIngredientCategory($conn, $schema, $input, $username) {
 
     if ($result && $result->num_rows > 0) {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/menu/ingredient_category.php',
-            'method'        => 'POST',
-            'error_message' => 'Ingredients category already exists in database',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Ingredients category already exists in database');
     }
     $stmt->close();
@@ -59,15 +32,6 @@ function createIngredientCategory($conn, $schema, $input, $username) {
 
     $stmt = $conn->prepare("INSERT INTO {$schema}.ingredient_category (category_id, category_name, created_by, created_at) VALUES (?, ?, ?, ?)");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/menu/ingredient_category.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
 
@@ -78,15 +42,6 @@ function createIngredientCategory($conn, $schema, $input, $username) {
         jsonResponse(201, 'New ingredients category has been created successfully', ['category' => $category_name]);
     } else {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/menu/ingredient_category.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create a new ingredients category',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Failed to create a new ingredients category');
     }
 }
@@ -170,11 +125,11 @@ function updateIngredientCategory($conn, $schema, $input, $username) {
     $category_name = trim((string)($input['category_name'] ?? ''));
 
     if ($category_id === '' || $category_name === '') {
-        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 422, 'Missing required fields (category_id and category_name)');
+        jsonResponse(422, 'Missing required fields (category_id and category_name)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient_category WHERE category_id = ?", $category_id) === 0) {
-        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 404, 'Ingredients category menu is not registered in systems');
+        jsonResponse(404, 'Ingredients category menu is not registered in systems');
     }
 
     $stmt = $conn->prepare("SELECT category_id FROM {$schema}.ingredient_category WHERE category_name = ? AND category_id <> ?");
@@ -186,7 +141,7 @@ function updateIngredientCategory($conn, $schema, $input, $username) {
     $taken = $stmt->get_result()->num_rows > 0;
     $stmt->close();
     if ($taken) {
-        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 422, 'Ingredients category already exists in database');
+        jsonResponse(422, 'Ingredients category already exists in database');
     }
 
     $stmt = $conn->prepare("UPDATE {$schema}.ingredient_category SET category_name = ? WHERE category_id = ?");
@@ -198,24 +153,23 @@ function updateIngredientCategory($conn, $schema, $input, $username) {
     $stmt->close();
 
     if (!$ok) {
-        apiReject($conn, '/menu/ingredient_category.php', 'PUT', $username, 500, 'Failed to update ingredients category menu');
+        jsonResponse(500, 'Failed to update ingredients category menu');
     }
     jsonResponse(200, 'Ingredients category menu updated successfully', ['category_id' => $category_id]);
 }
 
 function deleteIngredientCategory($conn, $schema, $category_id, $username) {
     if ($category_id === null || $category_id === '') {
-        apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 422, 'Missing required fields (category_id)');
+        jsonResponse(422, 'Missing required fields (category_id)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient_category WHERE category_id = ?", $category_id) === 0) {
-        apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 404, 'Ingredients category menu is not registered in systems');
+        jsonResponse(404, 'Ingredients category menu is not registered in systems');
     }
 
     $items = referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient WHERE ingredient_category = ?", $category_id);
     if ($items > 0) {
-        apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 409,
-            "Can't delete this ingredient category: $items ingredient(s) still use it. Move or delete those ingredients first.");
+        jsonResponse(409, "Can't delete this ingredient category: $items ingredient(s) still use it. Move or delete those ingredients first.");
     }
 
     $stmt = $conn->prepare("DELETE FROM {$schema}.ingredient_category WHERE category_id = ?");
@@ -228,14 +182,14 @@ function deleteIngredientCategory($conn, $schema, $category_id, $username) {
     } catch (mysqli_sql_exception $e) {
         $stmt->close();
         if ($e->getCode() === 1451) {
-            apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 409, "Can't delete this ingredient category: it is still in use.");
+            jsonResponse(409, "Can't delete this ingredient category: it is still in use.");
         }
         throw $e;
     }
     $stmt->close();
 
     if (!$ok) {
-        apiReject($conn, '/menu/ingredient_category.php', 'DELETE', $username, 500, 'Failed to delete ingredients category menu');
+        jsonResponse(500, 'Failed to delete ingredients category menu');
     }
     jsonResponse(200, 'Ingredients category menu deleted successfully');
 }
@@ -249,7 +203,7 @@ $token_username = $decoded->username;
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method !== 'GET' && !isMenuManager($decoded)) {
-    apiReject($conn, '/menu/ingredient_category.php', $method, $token_username, 403, 'Only the Owner can manage ingredient categories');
+    jsonResponse(403, 'Only the Owner can manage ingredient categories');
 }
 
 try {
@@ -280,20 +234,8 @@ try {
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
-
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/menu/ingredient_category.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $token_username ?? null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

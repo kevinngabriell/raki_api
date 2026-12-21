@@ -58,6 +58,23 @@ try {
 
 // Revocation: only tokens issued at or before session_valid_after die.
 $tok = (object)['iat' => 1000];
+[, $first] = authIssueToken('budi', 'comp1', 'role1');
+[, $second] = authIssueToken('budi', 'comp1', 'role1');
+check('every login has its own session id', $first['sid'] !== $second['sid'], true);
+[, $kept] = authIssueToken('budi', 'comp1', 'role1', $first['ses'], null, authSessionId((object)$first));
+check('refresh keeps the session id', $kept['sid'], $first['sid']);
+$old = (object)['username' => 'budi', 'ses' => 1000, 'iat' => 1000];
+check('old token: id is stable across refreshes', authSessionId($old), authSessionId((object)['username' => 'budi', 'ses' => 1000, 'iat' => 5000]));
+check('old token: another login, another id', authSessionId($old) !== authSessionId((object)['username' => 'budi', 'ses' => 2000]), true);
+$allowed = ['https://raki.example'];
+$jar = [AUTH_COOKIE => 'ck'];
+$mode = ['x-raki-auth' => 'cookie'];
+check('bearer wins', authRequestToken(['authorization' => 'Bearer b'] + $mode, $jar, '', $allowed), 'b');
+check('cookie with header', authRequestToken($mode, $jar, 'https://raki.example', $allowed), 'ck');
+check('cookie without header is ignored (CSRF)', authRequestToken([], $jar, 'https://raki.example', $allowed), null);
+check('cookie from a foreign origin is ignored', authRequestToken($mode, $jar, 'https://evil.example', $allowed), null);
+check('no token at all', authRequestToken($mode, [], '', $allowed), null);
+check('without cookie mode the token is in the body', authSessionData([], 'jwt', ['exp' => 9, 'ses' => 1]), ['token' => 'jwt', 'expires_in' => 9, 'user' => ['exp' => 9, 'ses' => 1]]);
 check('never revoked', authTokenRevoked($tok, ['session_valid_after' => null]), false);
 check('no account row', authTokenRevoked($tok, null), false);
 check('issued before revocation', authTokenRevoked($tok, ['session_valid_after' => 2000]), true);

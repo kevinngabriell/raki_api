@@ -10,29 +10,11 @@ function createCategory($conn, $schema, $input, $username) {
     $category_name = $input['category_name'] ?? null;
 
     if ($category_name === null || $category_name === '') {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/menu/category.php',
-            'method'        => 'POST',
-            'error_message' => 'category_name is required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Category name is required');
     }
 
     $stmt = $conn->prepare("SELECT category_id FROM {$schema}.category_menu WHERE category_name = ?");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/menu/category.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
     $stmt->bind_param('s', $category_name);
@@ -41,15 +23,6 @@ function createCategory($conn, $schema, $input, $username) {
 
     if ($result && $result->num_rows > 0) {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/menu/category.php',
-            'method'        => 'POST',
-            'error_message' => 'Category already exists in database',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'Category already exists in database');
     }
     $stmt->close();
@@ -59,15 +32,6 @@ function createCategory($conn, $schema, $input, $username) {
 
     $stmt = $conn->prepare("INSERT INTO {$schema}.category_menu (category_id, category_name, company_id, created_by, created_at) VALUES (?, ?, NULL, ?, ?)");
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/menu/category.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
 
@@ -78,15 +42,6 @@ function createCategory($conn, $schema, $input, $username) {
         jsonResponse(201, 'New category has been created successfully', ['category' => $category_name]);
     } else {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/menu/category.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create a new category',
-            'user_identifier' => $username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Failed to create a new category');
     }
 }
@@ -170,11 +125,11 @@ function updateCategory($conn, $schema, $input, $username) {
     $category_name = trim((string)($input['category_name'] ?? ''));
 
     if ($category_id === '' || $category_name === '') {
-        apiReject($conn, '/menu/category.php', 'PUT', $username, 422, 'Missing required fields (category_id and category_name)');
+        jsonResponse(422, 'Missing required fields (category_id and category_name)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.category_menu WHERE category_id = ?", $category_id) === 0) {
-        apiReject($conn, '/menu/category.php', 'PUT', $username, 404, 'Category menu is not registered in systems');
+        jsonResponse(404, 'Category menu is not registered in systems');
     }
 
     $stmt = $conn->prepare("SELECT category_id FROM {$schema}.category_menu WHERE category_name = ? AND category_id <> ?");
@@ -186,7 +141,7 @@ function updateCategory($conn, $schema, $input, $username) {
     $taken = $stmt->get_result()->num_rows > 0;
     $stmt->close();
     if ($taken) {
-        apiReject($conn, '/menu/category.php', 'PUT', $username, 422, 'Category already exists in database');
+        jsonResponse(422, 'Category already exists in database');
     }
 
     $now = getCurrentDateTimeJakarta();
@@ -199,31 +154,29 @@ function updateCategory($conn, $schema, $input, $username) {
     $stmt->close();
 
     if (!$ok) {
-        apiReject($conn, '/menu/category.php', 'PUT', $username, 500, 'Failed to update category menu');
+        jsonResponse(500, 'Failed to update category menu');
     }
     jsonResponse(200, 'Category menu updated successfully', ['category_id' => $category_id]);
 }
 
 function deleteCategory($conn, $schema, $category_id, $username) {
     if ($category_id === null || $category_id === '') {
-        apiReject($conn, '/menu/category.php', 'DELETE', $username, 422, 'Missing required fields (category_id)');
+        jsonResponse(422, 'Missing required fields (category_id)');
     }
 
     if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.category_menu WHERE category_id = ?", $category_id) === 0) {
-        apiReject($conn, '/menu/category.php', 'DELETE', $username, 404, 'Category menu is not registered in systems');
+        jsonResponse(404, 'Category menu is not registered in systems');
     }
 
     $menus = referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.menu WHERE category_id = ?", $category_id);
     if ($menus > 0) {
-        apiReject($conn, '/menu/category.php', 'DELETE', $username, 409,
-            "Can't delete this category: $menus menu(s) still use it. Move or delete those menus first.");
+        jsonResponse(409, "Can't delete this category: $menus menu(s) still use it. Move or delete those menus first.");
     }
 
     $promos = referenceCount($conn,
         "SELECT COUNT(DISTINCT promo_id) FROM {$schema}.promo_condition WHERE condition_type = 'category' AND condition_value = ?", $category_id);
     if ($promos > 0) {
-        apiReject($conn, '/menu/category.php', 'DELETE', $username, 409,
-            "Can't delete this category: $promos promo(s) still use it. Remove it from those promos first.");
+        jsonResponse(409, "Can't delete this category: $promos promo(s) still use it. Remove it from those promos first.");
     }
 
     $stmt = $conn->prepare("DELETE FROM {$schema}.category_menu WHERE category_id = ?");
@@ -236,14 +189,14 @@ function deleteCategory($conn, $schema, $category_id, $username) {
     } catch (mysqli_sql_exception $e) {
         $stmt->close();
         if ($e->getCode() === 1451) { // a foreign key still points here
-            apiReject($conn, '/menu/category.php', 'DELETE', $username, 409, "Can't delete this category: it is still in use.");
+            jsonResponse(409, "Can't delete this category: it is still in use.");
         }
         throw $e;
     }
     $stmt->close();
 
     if (!$ok) {
-        apiReject($conn, '/menu/category.php', 'DELETE', $username, 500, 'Failed to delete category menu');
+        jsonResponse(500, 'Failed to delete category menu');
     }
     jsonResponse(200, 'Category menu deleted successfully');
 }
@@ -257,15 +210,6 @@ $token_username = $decoded->username;
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method !== 'GET' && !isMenuManager($decoded)) {
-    logApiError($conn, [
-        'error_level'   => 'warning',
-        'http_status'   => 403,
-        'endpoint'      => '/menu/category.php',
-        'method'        => $method,
-        'error_message' => 'Only the Owner can manage categories',
-        'user_identifier' => $token_username,
-        'company_id'      => null,
-    ]);
     jsonResponse(403, 'Only the Owner can manage categories');
 }
 
@@ -301,17 +245,7 @@ try {
 
     throwIfDuplicateKey($e, 'Nama kategori sudah dipakai');
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/menu/category.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $token_username ?? null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

@@ -38,43 +38,16 @@ function getDetailTransaction($conn, $schema, $trx_id, $username, object $decode
 
     $stmt = $conn->prepare($sql);
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'GET',
-            'error_message' =>  $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-         ]);
         jsonResponse(500, 'Failed to prepare statement', ['error' => $conn->error]);
     }
 
     $stmt->bind_param('s' . $scopeTypes, $trx_id, ...$scopeParams);
     if (!$stmt->execute()) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'GET',
-            'error_message' =>  $stmt->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-         ]);
         jsonResponse(500, 'Failed to execute statement', ['error' => $stmt->error]);
     }
 
     $result = $stmt->get_result();
     if ($result->num_rows === 0) {
-        logApiError($conn, [
-            'error_level'   => 'warning',
-            'http_status'   => 404,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'GET',
-            'error_message' =>  'Transaction not found',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-         ]);
         jsonResponse(404, 'Transaction not found');
     }
 
@@ -179,15 +152,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $countSql = "SELECT COUNT(*) as total FROM {$schema}.transaction t WHERE t.company_id = ?  AND t.created_by = ?{$statusSql}";
         $stmtCount = $conn->prepare($countSql);
         if (!$stmtCount) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'GET',
-                'error_message' =>  $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(500, 'Failed to prepare count statement', ['error' => $conn->error]);
         }
         $stmtCount->bind_param('ss', $company_id, $username);
@@ -197,15 +161,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $stmtCount = $conn->prepare($countSql);
 
         if (!$stmtCount) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'GET',
-                'error_message' =>  $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(500, 'Failed to prepare count statement', ['error' => $conn->error]);
         }
 
@@ -216,15 +171,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $stmtCount = $conn->prepare($countSql);
 
         if (!$stmtCount) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'GET',
-                'error_message' =>  $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(500, 'Failed to prepare count statement', ['error' => $conn->error]);
         }
 
@@ -235,15 +181,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
         $stmtCount = $conn->prepare($countSql);
 
         if (!$stmtCount) {
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 500,
-                'endpoint'      => '/transaction/index.php',
-                'method'        => 'GET',
-                'error_message' =>  $conn->error,
-                'user_identifier' => $username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(500, 'Failed to prepare count statement', ['error' => $conn->error]);
         }
 
@@ -251,15 +188,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     }
 
     if (!$stmtCount->execute()) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'GET',
-            'error_message' =>  $stmtCount->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to execute count statement', ['error' => $stmtCount->error]);
     }
 
@@ -282,15 +210,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
 
     $stmt = $conn->prepare($sql);
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'GET',
-            'error_message' =>  $conn->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement', ['error' => $conn->error]);
     }
 
@@ -308,15 +227,6 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
     }
 
     if (!$stmt->execute()) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'GET',
-            'error_message' =>  $stmt->error,
-            'user_identifier' => $username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to execute statement', ['error' => $stmt->error]);
     }
 
@@ -368,14 +278,7 @@ function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $r
     } catch (Throwable $e) {
         $conn->rollback();
         if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/transaction/index.php',
-            'method'        => 'DELETE',
-            'error_message' => 'Failed to delete transaction: ' . $e->getMessage(),
-            'exception'     => $e,
-        ]);
+        RequestLogger::setException($e);
         jsonResponse(500, 'Failed to delete transaction');
     }
 }
@@ -470,15 +373,7 @@ try {
     $conn = DB::conn();
 
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/transaction/index.php',
-        'method'        => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

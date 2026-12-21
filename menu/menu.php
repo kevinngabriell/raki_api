@@ -8,26 +8,13 @@ require_once '../log.php';
 
 header("Content-Type: application/json");
 
-function menuError($conn, $status, $message, $method, $username) {
-    logApiError($conn, [
-        'error_level'   => $status >= 500 ? 'error' : 'warning',
-        'http_status'   => $status,
-        'endpoint'      => '/menu/menu.php',
-        'method'        => $method,
-        'error_message' => $message,
-        'user_identifier' => $username ?? null,
-        'company_id'      => null,
-    ]);
-    jsonResponse($status, $message);
-}
-
 // Optional 0/1 flags of a menu: description is text, the rest are switches.
 const MENU_FLAG_FIELDS = ['sell_outlet', 'sell_abang', 'sugar_ice', 'is_archived'];
 
-function menuFlag($conn, $value, string $field, string $method, $username): int {
+function menuFlag($value, string $field): int {
     $flag = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1]]);
     if ($flag === false) {
-        menuError($conn, 422, "$field must be 0 or 1", $method, $username);
+        jsonResponse(422, "$field must be 0 or 1");
     }
     return $flag;
 }
@@ -71,23 +58,23 @@ function createMenu($conn, $schema, $input, $username) {
     $price       = $input['price']       ?? ($_POST['price']       ?? null);
 
     if ($menu_name === null || $menu_name === '' || $category_id === null || $category_id === '') {
-        menuError($conn, 422, 'menu_name and category_id are required', 'POST', $username);
+        jsonResponse(422, 'menu_name and category_id are required');
     }
 
     $price_val = null;
     if ($price !== null && $price !== '') {
         if (!is_numeric($price) || (float)$price < 0) {
-            menuError($conn, 422, 'price must be a non-negative number', 'POST', $username);
+            jsonResponse(422, 'price must be a non-negative number');
         }
         $price_val = (float)$price;
     }
 
     if (!menuCategoryExists($conn, $schema, $category_id)) {
-        menuError($conn, 404, 'Category not found', 'POST', $username);
+        jsonResponse(404, 'Category not found');
     }
 
     if (menuNameTaken($conn, $schema, $menu_name)) {
-        menuError($conn, 422, 'Menu already exists in database', 'POST', $username);
+        jsonResponse(422, 'Menu already exists in database');
     }
 
     $menuID = "menu" . bin2hex(random_bytes(8));
@@ -95,7 +82,7 @@ function createMenu($conn, $schema, $input, $username) {
     $flags = ['sell_outlet' => 1, 'sell_abang' => 1, 'sugar_ice' => null, 'is_archived' => 0];
     foreach (MENU_FLAG_FIELDS as $f) {
         if (isset($input[$f]) && $input[$f] !== '') {
-            $flags[$f] = menuFlag($conn, $input[$f], $f, 'POST', $username);
+            $flags[$f] = menuFlag($input[$f], $f);
         }
     }
     if ($flags['sugar_ice'] === null) {
@@ -122,13 +109,14 @@ function createMenu($conn, $schema, $input, $username) {
     } catch (Throwable $e) {
         if ($stmt) $stmt->close();
         delete_menu_image_urls([$image_url, $thumb_url]);
+        throwIfDuplicateKey($e, 'Nama menu sudah dipakai');
         throw $e;
     }
     $stmt->close();
 
     if (!$saved) {
         delete_menu_image_urls([$image_url, $thumb_url]);
-        menuError($conn, 500, 'Failed to create a new menu', 'POST', $username);
+        jsonResponse(500, 'Failed to create a new menu');
     }
 
     jsonResponse(201, 'New menu has been created successfully', [
@@ -237,7 +225,7 @@ function getDetailMenu($conn, $schema, $menu_id, $showAll = false, $channel = nu
 
 function updateMenu($conn, $schema, $input, $username) {
     if (!isset($input['menu_id'])) {
-        menuError($conn, 422, 'Missing required fields (menu_id)', 'PUT', $username);
+        jsonResponse(422, 'Missing required fields (menu_id)');
     }
 
     $menu_id = $input['menu_id'];
@@ -252,7 +240,7 @@ function updateMenu($conn, $schema, $input, $username) {
     $stmt->close();
 
     if (!$existing) {
-        menuError($conn, 404, 'Menu not registered in systems', 'PUT', $username);
+        jsonResponse(404, 'Menu not registered in systems');
     }
 
     $updates = [];
@@ -262,10 +250,10 @@ function updateMenu($conn, $schema, $input, $username) {
     if (isset($input['menu_name'])) {
         $menu_name = trim((string)$input['menu_name']);
         if ($menu_name === '') {
-            menuError($conn, 422, 'menu_name cannot be empty', 'PUT', $username);
+            jsonResponse(422, 'menu_name cannot be empty');
         }
         if ($menu_name !== $existing['menu_name'] && menuNameTaken($conn, $schema, $menu_name, $menu_id)) {
-            menuError($conn, 422, 'Menu already exists in database', 'PUT', $username);
+            jsonResponse(422, 'Menu already exists in database');
         }
         $updates[] = "menu_name = ?";
         $types .= 's';
@@ -273,7 +261,7 @@ function updateMenu($conn, $schema, $input, $username) {
     }
     if (isset($input['category_id'])) {
         if (!menuCategoryExists($conn, $schema, $input['category_id'])) {
-            menuError($conn, 404, 'Category not found', 'PUT', $username);
+            jsonResponse(404, 'Category not found');
         }
         $updates[] = "category_id = ?";
         $types .= 's';
@@ -281,7 +269,7 @@ function updateMenu($conn, $schema, $input, $username) {
     }
     if (isset($input['price']) && $input['price'] !== '') {
         if (!is_numeric($input['price']) || (float)$input['price'] < 0) {
-            menuError($conn, 422, 'price must be a non-negative number', 'PUT', $username);
+            jsonResponse(422, 'price must be a non-negative number');
         }
         $updates[] = "price = ?";
         $types .= 'd';
@@ -291,7 +279,7 @@ function updateMenu($conn, $schema, $input, $username) {
         if (isset($input[$f]) && $input[$f] !== '') {
             $updates[] = "$f = ?";
             $types .= 'i';
-            $values[] = menuFlag($conn, $input[$f], $f, 'PUT', $username);
+            $values[] = menuFlag($input[$f], $f);
         }
     }
     if (array_key_exists('description', $input)) {
@@ -303,7 +291,7 @@ function updateMenu($conn, $schema, $input, $username) {
     if (isset($input['is_active'])) {
         $flag = filter_var($input['is_active'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1]]);
         if ($flag === false) {
-            menuError($conn, 422, 'is_active must be 0 or 1', 'PUT', $username);
+            jsonResponse(422, 'is_active must be 0 or 1');
         }
         $updates[] = "is_active = ?";
         $types .= 'i';
@@ -327,7 +315,7 @@ function updateMenu($conn, $schema, $input, $username) {
     }
 
     if (empty($updates)) {
-        menuError($conn, 422, 'No fields provided for update', 'PUT', $username);
+        jsonResponse(422, 'No fields provided for update');
     }
 
     $updates[] = "updated_by = ?";
@@ -352,13 +340,14 @@ function updateMenu($conn, $schema, $input, $username) {
     } catch (Throwable $e) {
         if ($stmt) $stmt->close();
         delete_menu_image_urls([$image_url, $thumb_url]);
+        throwIfDuplicateKey($e, 'Nama menu sudah dipakai');
         throw $e;
     }
     $stmt->close();
 
     if (!$saved) {
         delete_menu_image_urls([$image_url, $thumb_url]);
-        menuError($conn, 500, 'Failed to update menu', 'PUT', $username);
+        jsonResponse(500, 'Failed to update menu');
     }
 
     if ($image_url !== null || $removeImage) {
@@ -370,7 +359,7 @@ function updateMenu($conn, $schema, $input, $username) {
 
 function deleteMenu($conn, $schema, $menu_id, $username) {
     if ($menu_id === null || $menu_id === '') {
-        menuError($conn, 422, 'Missing required fields (menu_id)', 'DELETE', $username);
+        jsonResponse(422, 'Missing required fields (menu_id)');
     }
 
     $stmt = $conn->prepare("SELECT menu_id, image_url, thumb_url FROM {$schema}.menu WHERE menu_id = ?");
@@ -383,12 +372,12 @@ function deleteMenu($conn, $schema, $menu_id, $username) {
     $stmt->close();
 
     if (!$existing) {
-        menuError($conn, 404, 'Menu is not registered in systems', 'DELETE', $username);
+        jsonResponse(404, 'Menu is not registered in systems');
     }
 
     $sales = referenceCount($conn, "SELECT COUNT(DISTINCT transaction_id) FROM {$schema}.transaction_detail WHERE menu_id = ?", $menu_id);
     if ($sales > 0) {
-        menuError($conn, 409, "Menu ini ada di $sales transaksi. Arsipkan saja agar riwayat tetap utuh.", 'DELETE', $username);
+        jsonResponse(409, "Menu ini ada di $sales transaksi. Arsipkan saja agar riwayat tetap utuh.");
     }
 
     // Anything else that points at this menu keeps it from being deleted, with a reason the owner can act on (A3-034).
@@ -402,7 +391,7 @@ function deleteMenu($conn, $schema, $menu_id, $username) {
     foreach ($uses as $label => $sql) {
         $n = referenceCount($conn, $sql, $menu_id);
         if ($n > 0) {
-            menuError($conn, 409, "Menu ini masih dipakai di $n $label. Lepaskan dulu atau arsipkan saja.", 'DELETE', $username);
+            jsonResponse(409, "Menu ini masih dipakai di $n $label. Lepaskan dulu atau arsipkan saja.");
         }
     }
 
@@ -417,14 +406,14 @@ function deleteMenu($conn, $schema, $menu_id, $username) {
     } catch (mysqli_sql_exception $e) {
         $stmt->close();
         if ((int)$e->getCode() === 1451) { // a foreign key we did not list still points here
-            menuError($conn, 409, 'Menu ini masih dipakai data lain. Arsipkan saja.', 'DELETE', $username);
+            jsonResponse(409, 'Menu ini masih dipakai data lain. Arsipkan saja.');
         }
         throw $e;
     }
     $stmt->close();
 
     if (!$deleted) {
-        menuError($conn, 500, 'Failed to delete menu', 'DELETE', $username);
+        jsonResponse(500, 'Failed to delete menu');
     }
 
     delete_menu_image_urls([$existing['image_url'], $existing['thumb_url']]);
@@ -445,7 +434,7 @@ if ($method !== 'GET' || $showAll) {
     $decoded = requireAuth();
     $token_username = $decoded->username;
     if (!isMenuManager($decoded) && !($method === 'GET' && isMenuReader($decoded))) {
-        menuError($conn, 403, 'Only the Owner can manage menus', $method, $token_username);
+        jsonResponse(403, 'Only the Owner can manage menus');
     }
     if ($method === 'POST' || $method === 'PUT') {
         rejectOversizedBody();
@@ -500,20 +489,7 @@ try {
 } catch (ApiException $e) {
     throw $e;
 } catch (Throwable $e) {
-    $conn = DB::conn();
-
-    if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/menu/menu.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $token_username ?? null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

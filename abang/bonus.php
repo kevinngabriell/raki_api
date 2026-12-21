@@ -58,15 +58,6 @@ function getAllDriverBonus($conn, $schema, $company_id, $start = null, $end = nu
                     ORDER BY username ASC");
 
     if (!$stmtDrivers) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/abang/bonus.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for drivers',
-            'user_identifier' => null,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -208,31 +199,12 @@ try {
             break;
 
         default:
-            logApiError($conn, [
-                'error_level'     => 'error',
-                'http_status'     => 405,
-                'endpoint'        => '/abang/bonus.php',
-                'method'          => $method,
-                'error_message'   => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/abang/bonus.php',
-        'method'          => $method ?? '',
-        'error_message'   => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }

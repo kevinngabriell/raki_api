@@ -116,15 +116,7 @@ try {
     $conn = DB::conn();
 
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/account/account.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

@@ -8,15 +8,6 @@ require_once '../log.php';
 
 function getNextQueueNumber($conn, $schema, $company_id, $username){
     if (!$company_id || trim($company_id) === '') {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/pos/queue-next.php',
-            'method'        => 'POST',
-            'error_message' => 'company_id is required',
-            'user_identifier' => $username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'company_id is required');
     }
 
@@ -65,31 +56,12 @@ try {
             break;
 
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/pos/queue-next.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $token_username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
     }
 
 } catch (Throwable $e) {
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn ?? null, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/pos/queue-next.php',
-        'method'        => $_SERVER['REQUEST_METHOD'] ?? null,
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

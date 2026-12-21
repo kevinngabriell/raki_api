@@ -91,3 +91,20 @@ User yang tidak membuka app lebih dari 30 hari harus login lagi.
 
 - Jendela idle 30 hari: cukup, atau perlu lebih pendek untuk kasir?
 - Apakah web juga ikut refresh (sekarang tidak).
+
+## Logout (D1-006)
+
+Setiap login punya klaim `sid` yang dipertahankan saat refresh. `POST /account/logout.php` mencatatnya di `session_revoked`
+(migrasi 027), sehingga sesi itu tidak bisa dipakai maupun di-refresh lagi. Perangkat lain tetap masuk.
+
+## Cookie sesi (D1-006)
+
+Dashboard (web dan WebView Capacitor) mengirim `X-Raki-Auth: cookie` dan `credentials: include` di setiap request.
+
+- Login dan refresh menaruh token di cookie `raki_session` (`HttpOnly`, `SameSite=Lax`, `Secure` di produksi, path
+  `AUTH_COOKIE_PATH`) dan **tidak** mengembalikan `token` di body.
+- Cookie hanya dibaca bila header itu ada dan `Origin` (bila dikirim) terdaftar di `CORS_ALLOWED_ORIGINS`. Ini sekaligus
+  pelindung CSRF.
+- Klien tanpa header memakai `Authorization: Bearer` seperti di atas.
+- Token lama di `localStorage` dikirim sekali sebagai Bearer pada refresh pertama, dipindah ke cookie, lalu dihapus.
+- Urutan deploy: **API dulu**, baru dashboard. API lama menolak request dashboard baru (CORS tanpa credentials).

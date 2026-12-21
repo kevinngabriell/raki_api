@@ -166,17 +166,7 @@ function startSessionLocked($conn, $schema, $company_id, $token_username, $decod
         mysqli_rollback($conn);
 
         if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => $e->getMessage(),
-            'exception'     => $e,
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
-
+        RequestLogger::setException($e);
         jsonResponse(500, 'Failed to start session');
     }
 }
@@ -194,15 +184,6 @@ switch ($method) {
         startSession($conn, $schema, $input, $token_username, $decoded);
         break;
     default:
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 405,
-            'endpoint'      => '/session/start.php',
-            'method'        => 'POST',
-            'error_message' => 'Method Not Allowed',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(405, 'Method Not Allowed');
         break;
 }

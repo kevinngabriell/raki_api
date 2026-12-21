@@ -11,15 +11,6 @@ function getAllCompany($conn){
     $stmt = $conn->prepare("SELECT company_id, company_name, EXISTS (SELECT 1 FROM {$core}.app_user u WHERE u.company_id = c.company_id AND u.app_id = c.app_id AND u.app_role_id = '" . ACCESS_ROLE_MITRA . "') AS is_mitra FROM {$core}.app_company c WHERE c.app_id = '" . ACCOUNT_RAKI_APP_ID . "' AND c.company_id != '" . ACCESS_DEV_COMPANY_ID . "' AND c.status = 'active' ORDER BY c.company_name");
 
     if (!$stmt) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/dashboard/company.php',
-            'method'        => 'GET',
-            'error_message' => 'Failed to prepare statement',
-            'user_identifier' => null,
-            'company_id'      => null,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -32,15 +23,6 @@ function getAllCompany($conn){
         jsonResponse(200, 'Company found', ['data' => $data]);
     } else {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'warning',
-            'http_status'   => 404,
-            'endpoint'      => '/dashboard/company.php',
-            'method'        => 'GET',
-            'error_message' => 'Company not found',
-            'user_identifier' => null,
-            'company_id'      => null,
-        ]);
         jsonResponse(404, 'Company not found');
     }
 }
@@ -58,15 +40,6 @@ try {
             getAllCompany($conn);
             break;
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/dashboard/company.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
@@ -75,17 +48,7 @@ try {
     $conn = DB::conn();
 
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/dashboard/company.php',
-        'method'        => '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

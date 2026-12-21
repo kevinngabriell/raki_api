@@ -8,15 +8,6 @@ require_once '../log.php';
 
 function createSupplier($conn, $schema, $input, $token_username, $company_id){
     if (!isset($input['supplier_name']) || !isset($input['contact_person'])) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'POST',
-            'error_message' => 'Missing required fields (supplier_name and contact_person)',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'Missing required fields (supplier_name and contact_person)');
     }
 
@@ -34,15 +25,6 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
 
     if ($check_result->num_rows > 0) {
         $check_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'POST',
-            'error_message' => 'Supplier data has already exists in database',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(422, 'Supplier data has already exists in database');
     }
     $check_stmt->close();
@@ -58,15 +40,6 @@ function createSupplier($conn, $schema, $input, $token_username, $company_id){
         jsonResponse(201, 'New supplier has been created successfully', ['supplier_name' => $supplier_name]);
     } else {
         $insert_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'POST',
-            'error_message' => 'Failed to create a new supplier',
-            'user_identifier' => $token_username ?? null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to create a new supplier');
     }
 }
@@ -130,15 +103,6 @@ function getDetailSupplier($conn, $schema, $supplier_id, $company_id){
         jsonResponse(200, 'Supplier found', $response);
     } else {
         $stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'warning',
-            'http_status'   => 404,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'GET',
-            'error_message' => 'Supplier not found',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(404, 'Supplier not found');
     }
 }
@@ -212,15 +176,6 @@ function updateSupplier($conn, $schema, $input, $company_id){
         jsonResponse(200, 'Supplier updated successfully', ['supplier_id' => $supplier_id]);
     } else {
         $update_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'PUT',
-            'error_message' => 'Failed to update supplier',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to update supplier');
     }
 }
@@ -249,15 +204,6 @@ function deleteSupplier($conn, $schema, $supplier_id, $company_id){
         jsonResponse(200, 'Supplier deleted successfully');
     } else {
         $delete_stmt->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/supply/supplier.php',
-            'method'        => 'DELETE',
-            'error_message' => 'Failed to delete supplier',
-            'user_identifier' => null,
-            'company_id'      => $company_id ?? null,
-        ]);
         jsonResponse(500, 'Failed to delete supplier');
     }
 }
@@ -301,32 +247,13 @@ try {
             deleteSupplier($conn, $schema, $supplier_id, $token_company);
             break;
         default:
-            logApiError($conn, [
-                'error_level'   => 'error',
-                'http_status'   => 405,
-                'endpoint'      => '/supply/supplier.php',
-                'method'        => $method,
-                'error_message' => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e){
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'   => 'error',
-        'http_status'   => 500,
-        'endpoint'      => '/supply/supplier.php',
-        'method'        => $method ?? '',
-        'error_message' => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => $decoded->username ?? null,
-        'company_id'      => $decoded->company_id ?? null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

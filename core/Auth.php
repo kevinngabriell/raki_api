@@ -26,7 +26,7 @@ const AUTH_PASSWORD_MAX_BYTES = 72;
  * Builds and signs an access token. $sessionStart is the original login time; omit it for a fresh login.
  * Returns [jwt, payload].
  */
-function authIssueToken(string $username, ?string $companyId, ?string $role, ?int $sessionStart = null, ?string $userId = null): array {
+function authIssueToken(string $username, ?string $companyId, ?string $role, ?int $sessionStart = null, ?string $userId = null, ?string $sessionId = null): array {
     $now = time();
     $payload = [
         'iat'        => $now,
@@ -39,8 +39,56 @@ function authIssueToken(string $username, ?string $companyId, ?string $role, ?in
         'company_id' => $companyId,
         'role'       => $role,
         'ses'        => $sessionStart ?? $now,
+        // One id per real login, kept by refresh, so logout can end this session and no other (D1-006).
+        'sid'        => $sessionId ?? bin2hex(random_bytes(16)),
     ];
     return [JWT::encode($payload, $_ENV['JWT_SECRET'], 'HS256'), $payload];
+}
+
+/** The session a token belongs to. Tokens issued before `sid` existed are identified by account and login time. */
+function authSessionId(object $decoded): string {
+    return (string)($decoded->sid ?? hash('sha256', ($decoded->username ?? '') . '|' . ($decoded->ses ?? $decoded->iat ?? 0)));
+}
+
+/** A missing session_revoked table (migration 027 not applied) is tolerated and logged; any other database error is not. */
+function authSessionTableMissing(mysqli_sql_exception $e): void {
+    if ((int)$e->getCode() !== 1146) {
+        throw $e;
+    }
+    error_log('auth: session_revoked missing, logout does not revoke (run migrations/027_session_revoked.sql)');
+}
+
+/** Ends one session (logout). False when the table is missing. */
+function authRevokeSession(mysqli $conn, string $schema, object $decoded): bool {
+    $sid = authSessionId($decoded);
+    $username = (string)$decoded->username;
+    $now = date('Y-m-d H:i:s');
+    try {
+        $stmt = $conn->prepare("INSERT IGNORE INTO {$schema}.session_revoked (sid, username, revoked_at) VALUES (?, ?, ?)");
+        $stmt->bind_param('sss', $sid, $username, $now);
+        $stmt->execute();
+        $stmt->close();
+        return true;
+    } catch (mysqli_sql_exception $e) {
+        authSessionTableMissing($e);
+        return false;
+    }
+}
+
+/** True when this session was logged out. */
+function authSessionRevoked(mysqli $conn, string $schema, object $decoded): bool {
+    $sid = authSessionId($decoded);
+    try {
+        $stmt = $conn->prepare("SELECT 1 FROM {$schema}.session_revoked WHERE sid = ?");
+        $stmt->bind_param('s', $sid);
+        $stmt->execute();
+        $found = $stmt->get_result()->num_rows > 0;
+        $stmt->close();
+        return $found;
+    } catch (mysqli_sql_exception $e) {
+        authSessionTableMissing($e);
+        return false;
+    }
 }
 
 /** True when the column from migration 013 exists in this database (memoised per request). */
@@ -119,6 +167,65 @@ function authIsAccessToken(object $decoded): bool {
         return false;
     }
     return !isset($decoded->aud) || $decoded->aud === AUTH_AUD_ACCESS;
+}
+
+// --- Session cookie (D1-006) ------------------------------------------------------------------------------------------
+// The dashboard keeps its token in an HttpOnly cookie, so script on the page cannot read it. It asks for that with the header
+// `X-Raki-Auth: cookie`; such answers carry no token in the body. Clients without the header (Bearer) work as before.
+// The same header is the CSRF guard: a browser only lets another origin send it after a CORS preflight, which only the
+// origins in CORS_ALLOWED_ORIGINS pass. A cookie without the header is ignored.
+const AUTH_COOKIE = 'raki_session';
+
+function authCookieMode(array $headers): bool {
+    return ($headers['x-raki-auth'] ?? '') === 'cookie';
+}
+
+/**
+ * The token of a request: the Bearer header, else the cookie (cookie mode, and not from a foreign origin).
+ * $headers has lower-case names. Returns null when there is none.
+ */
+function authRequestToken(array $headers, array $cookies, string $origin, array $allowedOrigins): ?string {
+    $header = (string)($headers['authorization'] ?? '');
+    if (str_starts_with($header, 'Bearer ')) {
+        return substr($header, 7);
+    }
+    $cookie = $cookies[AUTH_COOKIE] ?? null;
+    if (!authCookieMode($headers) || !is_string($cookie) || $cookie === '') {
+        return null;
+    }
+    if ($origin !== '' && !in_array($origin, $allowedOrigins, true)) {
+        return null;
+    }
+    return $cookie;
+}
+
+/** Host-only cookie, limited to the API path (AUTH_COOKIE_PATH). $expires = 0 is not used: 1 deletes it. */
+function authWriteCookie(string $value, int $expires): void {
+    $production = APP_ENV === 'production';
+    setcookie(AUTH_COOKIE, $value, [
+        'expires'  => $expires,
+        'path'     => $_ENV['AUTH_COOKIE_PATH'] ?? ($production ? '/raki-api/' : '/'),
+        'secure'   => $production || !empty($_SERVER['HTTPS']),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+}
+
+function authClearCookie(): void {
+    authWriteCookie('', 1);
+}
+
+/**
+ * The session part of a login/refresh answer. Cookie mode: the token goes into the cookie only. The cookie lives as long as
+ * the session can (not the 8 h token), because an expired token is still needed to refresh.
+ */
+function authSessionData(array $headers, string $jwt, array $payload): array {
+    $data = ['expires_in' => $payload['exp'], 'user' => $payload];
+    if (!authCookieMode($headers)) {
+        return ['token' => $jwt] + $data;
+    }
+    authWriteCookie($jwt, (int)$payload['ses'] + AUTH_SESSION_MAX_AGE);
+    return $data;
 }
 
 // --- Passwords (A1-014) -------------------------------------------------------------------------------------------------

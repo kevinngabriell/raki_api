@@ -49,8 +49,6 @@ try {
     jsonResponse(200, 'Voucher codes fetched', $rows);
 } catch (Throwable $e) {
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, ['error_level' => 'error', 'http_status' => 500, 'endpoint' => '/voucher/codes.php', 'method' => 'GET',
-        'error_message' => $e->getMessage(), 'user_identifier' => $decoded->username ?? null,
-        'exception'     => $e, 'company_id' => $decoded->company_id ?? null]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }

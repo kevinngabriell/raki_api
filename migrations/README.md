@@ -25,5 +25,9 @@ Indeks untuk query panas dicek langsung di skema produksi (2026-12-20, read-only
 
 **`019_transaction_void_refund.sql` harus dijalankan sebelum deploy kode void/refund**: query laporan memakai kolom `transaction.status`, jadi kode baru tanpa migrasi ini error. Kode lama tetap jalan setelah migrasi.
 
+**`018_unique_names.sql`** (nama menu, kategori, paket unik, A3-048): sekali jalan. Lebih dulu mengganti nama menu ganda (yang aktif/terbaru mempertahankan nama, lainnya diberi akhiran " (lama)"), lalu memasang UNIQUE.
+
+**`027_session_revoked.sql`** (logout mencabut sesi di server, D1-006): skema `raki`, idempoten. Tanpa tabel, logout hanya membersihkan perangkat seperti dulu.
+
 Cek header tiap file untuk skema yang tepat. Kode dirancang tetap jalan (fitur terkait dilewati dan dicatat di error log) bila migrasi
 tambahan belum dijalankan, kecuali `015` (hapus transaksi sengaja ditolak tanpa tabel audit).

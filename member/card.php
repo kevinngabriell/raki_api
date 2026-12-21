@@ -18,15 +18,6 @@ function getMemberCard($conn, $schema, $username, $company_id) {
          LIMIT 1");
 
     if (!$stmtUser) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/card.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for user lookup',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -50,15 +41,6 @@ function getMemberCard($conn, $schema, $username, $company_id) {
          WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
 
     if (!$stmtBal) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/card.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for points balance',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -77,15 +59,6 @@ function getMemberCard($conn, $schema, $username, $company_id) {
            AND DATE(created_at) = ?");
 
     if (!$stmtDelta) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/card.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for points delta',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -105,15 +78,6 @@ function getMemberCard($conn, $schema, $username, $company_id) {
            AND (stock IS NULL OR stock > 0)");
 
     if (!$stmtRedeem) {
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/member/card.php',
-            'method'          => 'GET',
-            'error_message'   => 'Failed to prepare statement for redeemable count',
-            'user_identifier' => $username,
-            'company_id'      => $company_id,
-        ]);
         jsonResponse(500, 'Failed to prepare statement');
     }
 
@@ -144,34 +108,13 @@ try {
             getMemberCard($conn, $schema, $decoded->username, $decoded->company_id);
             break;
         default:
-            logApiError($conn, [
-                'error_level'     => 'error',
-                'http_status'     => 405,
-                'endpoint'        => '/member/card.php',
-                'method'          => $method,
-                'error_message'   => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
-
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/member/card.php',
-        'method'          => '',
-        'error_message'   => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
-
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 

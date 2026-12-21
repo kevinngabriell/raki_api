@@ -8,119 +8,33 @@ require_once(__DIR__ . '/../config.php');
 require_once(__DIR__ . '/../log.php');
 require_once(__DIR__ . '/notification.php');
 require_once(__DIR__ . '/email.php');
-require_once(__DIR__ . '/cron_lib.php');
+require_once __DIR__ . '/../core/Cron.php';
 
 // Recaps sales created by users with the "Outlet" role, once a day at 18:00 WIB.
 // Outlet-created transactions no longer trigger a notification per-transaction
 // (see transaction/index.php) — this cron sends the daily total instead.
 
-// --- Determine execution context ---
-$isCli  = php_sapi_name() === 'cli';
-$isHttp = !$isCli
-    && isset($_SERVER['SCRIPT_FILENAME'])
-    && basename($_SERVER['SCRIPT_FILENAME']) === basename(__FILE__);
-
-if (!$isCli && !$isHttp) {
+$mode = cronRunMode(__FILE__);
+if ($mode === null) {
     return;
 }
 
 date_default_timezone_set('Asia/Jakarta');
-$now  = new DateTime('now', new DateTimeZone('Asia/Jakarta'));
-$hour = (int) $now->format('G'); // 0-23
+$now     = new DateTime('now', new DateTimeZone('Asia/Jakarta'));
+$isDebug = cronDebugRequested();
 
-// --- HTTP-only guards ---
-if ($isHttp) {
-    header('Content-Type: application/json');
-
-    requireCronSecret(); // CLI by default; HTTP only with CRON_HTTP_ENABLED=1 and the X-Cron-Secret header (A1-033)
-
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        jsonResponse(405, 'Method not allowed. Use GET.');
-    }
-
-    $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
-
-    if (!$isDebug && $hour !== 18) {
-        jsonResponse(403, 'Outlet daily recap can only be sent at 18:00 WIB.');
-    }
+cronHttpGuard();
+if ($mode === 'http' && !$isDebug && (int)$now->format('G') !== 18) {
+    jsonResponse(403, 'Outlet daily recap can only be sent at 18:00 WIB.');
 }
 
-// --- CLI: log start ---
-if ($isCli) {
-    echo "[" . $now->format('Y-m-d H:i:s') . "] Outlet daily recap cron started\n";
-}
-
-// --- Main logic ---
-$conn   = DB::conn();
-$appId  = ACCOUNT_RAKI_APP_ID;
-$schema = DB_SCHEMA;
-$today  = $now->format('Y-m-d');
+cronLog($now, 'Outlet daily recap cron started');
+$conn    = DB::conn();
+$schema  = DB_SCHEMA;
+$today   = $now->format('Y-m-d');
 // Same non-cup menu IDs excluded from cup counts as transaction/index.php.
 $excludedMenuIds = BUSINESS_NON_CUP_MENU_IDS;
-
-$targets = [];
-
-if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
-    $companyId = trim($_GET['company_id']);
-
-    $stmt = $conn->prepare("SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?");
-    if (!$stmt) {
-        jsonResponse(500, 'Database error: unable to prepare company query.');
-    }
-    $stmt->bind_param('s', $companyId);
-    $stmt->execute();
-    $row = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-
-    if (!$row || empty($row['pic_contact'])) {
-        jsonResponse(404, 'PIC WhatsApp number not found for this company_id.');
-    }
-
-    $targets[] = [
-        'company_id'   => $row['company_id'],
-        'company_name' => $row['company_name'] ?? '',
-        'pic_contact'  => $row['pic_contact'],
-    ];
-
-} else {
-    $stmt = $conn->prepare("SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE app_id = ?");
-    if (!$stmt) {
-        $msg = 'Database error: unable to prepare company list query.';
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR: {$msg}\n";
-        } else {
-            jsonResponse(500, $msg);
-        }
-        exit;
-    }
-    $stmt->bind_param('s', $appId);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    while ($row = $result->fetch_assoc()) {
-        if (!empty($row['pic_contact'])) {
-            $targets[] = [
-                'company_id'   => $row['company_id'],
-                'company_name' => $row['company_name'] ?? '',
-                'pic_contact'  => $row['pic_contact'],
-            ];
-        }
-    }
-    $stmt->close();
-
-    if (empty($targets)) {
-        $msg = 'No companies with PIC contact found for this app_id.';
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] WARNING: {$msg}\n";
-        } else {
-            jsonResponse(404, $msg);
-        }
-        exit;
-    }
-}
-
-if ($isCli) {
-    echo "[" . $now->format('Y-m-d H:i:s') . "] Found " . count($targets) . " target(s)\n";
-}
+$targets = cronCompanyTargets($conn, $now);
 
 $results    = [];
 $anySuccess = false;
@@ -130,9 +44,7 @@ foreach ($targets as $target) {
     $companyName = $target['company_name'];
     $picContact  = $target['pic_contact'];
 
-    if ($isCli) {
-        echo "[" . $now->format('Y-m-d H:i:s') . "] Processing company: {$companyName} ({$companyId})\n";
-    }
+    cronLog($now, "Processing company: {$companyName} ({$companyId})");
 
     // Totals for today, restricted to transactions created by Outlet-role users.
     $sqlTotals = "
@@ -147,23 +59,6 @@ foreach ($targets as $target) {
     ";
 
     $stmtTotals = $conn->prepare($sqlTotals);
-    if (!$stmtTotals) {
-        $errMsg = 'Database error: unable to prepare outlet totals query.';
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR [{$companyId}]: {$errMsg}\n";
-        }
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/notification/outlet_daily_recap.php',
-            'method'          => '',
-            'error_message'   => $errMsg,
-            'user_identifier' => null,
-            'company_id'      => $companyId,
-        ]);
-        $results[] = ['company_id' => $companyId, 'success' => false, 'error' => $errMsg];
-        continue;
-    }
 
     $stmtTotals->bind_param('ss', $companyId, $today);
     $stmtTotals->execute();
@@ -184,9 +79,7 @@ foreach ($targets as $target) {
 
     // Skip sending if Outlet had no transactions today
     if ($trxCount === 0) {
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] SKIP [{$companyId}]: No Outlet transactions today\n";
-        }
+        cronLog($now, "SKIP [{$companyId}]: No Outlet transactions today");
         $results[] = ['company_id' => $companyId, 'skipped' => true, 'reason' => 'No Outlet transactions today'];
         continue;
     }
@@ -234,11 +127,9 @@ foreach ($targets as $target) {
     $text     = implode("\n", $lines);
 
     // Once per outlet per day (A3-025); ?debug=1 outside production skips the claim.
-    $claimed = ($isDebug ?? false) || cronClaim($conn, $schema, 'outlet_daily_recap', (string)$companyId, $today);
+    $claimed = $isDebug || cronClaim($conn, $schema, 'outlet_daily_recap', (string)$companyId, $today);
     if (!$claimed) {
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] SKIP [{$companyId}]: already sent today\n";
-        }
+        cronLog($now, "SKIP [{$companyId}]: already sent today");
         $results[] = ['company_id' => $companyId, 'skipped' => true, 'reason' => 'Already sent today'];
         continue;
     }
@@ -280,14 +171,11 @@ foreach ($targets as $target) {
 
     if ($success) {
         $anySuccess = true;
-    } elseif (!($isDebug ?? false)) {
+    } elseif (!$isDebug) {
         cronRelease($conn, $schema, 'outlet_daily_recap', (string)$companyId, $today);
     }
 
-    if ($isCli) {
-        $statusLabel = $success ? 'OK' : 'FAILED';
-        echo "[" . $now->format('Y-m-d H:i:s') . "] Recap send [{$companyId}]: {$statusLabel}\n";
-    }
+    cronLog($now, "Recap send [{$companyId}]: " . ($success ? 'OK' : 'FAILED'));
 
     $results[] = [
         'company_id'   => $companyId,
@@ -301,16 +189,4 @@ foreach ($targets as $target) {
     ];
 }
 
-// --- Final output ---
-if ($isCli) {
-    echo "[" . $now->format('Y-m-d H:i:s') . "] Done. Overall success: " . ($anySuccess ? 'YES' : 'NO') . "\n";
-} else {
-    $statusCode    = $anySuccess ? 200 : 500;
-    $statusMessage = $anySuccess
-        ? 'Outlet daily recap processed. Check per-company results.'
-        : 'Failed to send outlet daily recap for all companies.';
-
-    jsonResponse($statusCode, $statusMessage, ['date' => $today, 'results' => $results]);
-}
-
-exit;
+cronFinish($now, $anySuccess, 'Outlet daily recap processed. Check per-company results.', 'Failed to send outlet daily recap for all companies.', ['date' => $today, 'results' => $results]);

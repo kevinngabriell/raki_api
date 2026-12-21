@@ -30,15 +30,6 @@ function formatIndoDateTime($datetimeStr) {
 function endSession($conn, $schema, $input, $token_username, $decoded) {
     $coreSchema = MOVIRA_CORE_SCHEMA;
     if (!is_array($input) || !isset($input['cash_end'])) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => 'cash_end is required',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(422, 'cash_end is required');
     }
 
@@ -48,44 +39,17 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
     $cash_end = (int)$input['cash_end'];
 
     if ($cash_end < 0 || $cash_end > 1000000000) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => 'cash_end must be >= 0',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(422, 'cash_end must be >= 0');
     }
 
     $company_id = $decoded->company_id ?? null;
     if (!$company_id) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => 'company_id not found in token',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => null,
-        ]);
         jsonResponse(422, 'company_id not found in token');
     }
 
     // Find active session
     $stmtSess = $conn->prepare("SELECT session_id, started_at, cash_start FROM {$schema}.work_session WHERE company_id = ? AND user_id = ? AND status = 'active' ORDER BY started_at DESC LIMIT 1");
     if (!$stmtSess) {
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => 'Database query error',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(500, 'Database query error');
     }
     $stmtSess->bind_param('ss', $company_id, $token_username);
@@ -94,15 +58,6 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
 
     if (!$rSess || $rSess->num_rows !== 1) {
         $stmtSess->close();
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 422,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => 'No active session found',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(422, 'No active session found');
     }
 
@@ -199,16 +154,7 @@ function endSession($conn, $schema, $input, $token_username, $decoded) {
     } catch (Throwable $e) {
         $conn->rollback();
         if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => $e->getMessage(),
-            'exception'     => $e,
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
+        RequestLogger::setException($e);
         jsonResponse(500, 'Failed to close session');
     }
 
@@ -303,15 +249,6 @@ switch ($method) {
         endSession($conn, $schema, $input, $token_username, $decoded);
         break;
     default:
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 405,
-            'endpoint'      => '/session/end.php',
-            'method'        => 'POST',
-            'error_message' => 'Method Not Allowed',
-            'user_identifier' => $decoded->username ?? null,
-            'company_id'      => $decoded->company_id ?? null,
-        ]);
         jsonResponse(405, 'Method Not Allowed');
         break;
 }

@@ -6,6 +6,7 @@ require_once(__DIR__ . '/../vendor/autoload.php');
 require_once(__DIR__ . '/../general.php');
 require_once(__DIR__ . '/../config.php');
 require_once(__DIR__ . '/../log.php');
+require_once __DIR__ . '/../core/Cron.php';
 
 /**
  * User-supplied text (outlet, menu, driver names, order notes) made safe to put in a WhatsApp message: control characters go and
@@ -148,121 +149,25 @@ function formatRupiah($angka) {
     return 'Rp ' . number_format((int)$angka, 0, ',', '.');
 }
 
-// --- Determine execution context ---
-// CLI counts only when this file itself is the script being run: a CLI script that merely include()s it for
-// sendWhatsAppText() must not trigger the weekly recap.
-$isCli  = php_sapi_name() === 'cli'
-    && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__;
-$isHttp = php_sapi_name() !== 'cli'
-    && isset($_SERVER['SCRIPT_FILENAME'])
-    && basename($_SERVER['SCRIPT_FILENAME']) === basename(__FILE__);
-
-if (!$isCli && !$isHttp) {
-    // Being included by another file, do nothing
+// --- Weekly recap cron -----------------------------------------------------------------------------
+// Only when this file itself is run: the files that include() it for sendWhatsAppText() must not trigger the recap.
+$mode = cronRunMode(__FILE__);
+if ($mode === null) {
     return;
 }
 
 date_default_timezone_set('Asia/Jakarta');
-$now       = new DateTime('now', new DateTimeZone('Asia/Jakarta'));
-$dayOfWeek = (int) $now->format('N'); // 1=Mon ... 6=Sat ... 7=Sun
-$hour      = (int) $now->format('G'); // 0-23
+$now     = new DateTime('now', new DateTimeZone('Asia/Jakarta'));
+$isDebug = cronDebugRequested(); // ?debug=1 skips the Saturday-21:00 window; only outside production (A3-001)
 
-// --- HTTP-only guards ---
-if ($isHttp) {
-    header('Content-Type: application/json');
-
-    // A3-001: this endpoint used to be open to the internet. Same guard as the other cron endpoints.
-    requireCronSecret();
-
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        jsonResponse(405, 'Method not allowed. Use GET.');
-    }
-
-    // ?debug=1 skips the Saturday-21:00 window; only outside production (A3-001).
-    $isDebug = APP_ENV !== 'production' && isset($_GET['debug']) && $_GET['debug'] == '1';
-
-    if (!$isDebug && !($dayOfWeek === 6 && $hour === 21)) {
-        jsonResponse(403, 'WhatsApp recap can only be sent on Saturday at 21:00 WIB.');
-    }
+cronHttpGuard(); // A3-001: this endpoint used to be open to the internet
+if ($mode === 'http' && !$isDebug && !((int)$now->format('N') === 6 && (int)$now->format('G') === 21)) {
+    jsonResponse(403, 'WhatsApp recap can only be sent on Saturday at 21:00 WIB.');
 }
 
-// --- CLI: log start ---
-if ($isCli) {
-    echo "[" . $now->format('Y-m-d H:i:s') . "] Cron started\n";
-}
-
-// --- Main logic ---
-$conn  = DB::conn();
-$appId = ACCOUNT_RAKI_APP_ID;
-$targets = [];
-
-if ($isHttp && isset($_GET['company_id']) && trim($_GET['company_id']) !== '') {
-    // HTTP single-company mode
-    $companyId = trim($_GET['company_id']);
-
-    $sqlPhone = "SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE company_id = ?";
-    $stmtPhone = $conn->prepare($sqlPhone);
-    if (!$stmtPhone) {
-        jsonResponse(500, 'Database error: unable to prepare phone query.');
-    }
-    $stmtPhone->bind_param('s', $companyId);
-    $stmtPhone->execute();
-    $resultPhone = $stmtPhone->get_result();
-    $rowPhone    = $resultPhone->fetch_assoc();
-    $stmtPhone->close();
-
-    if (!$rowPhone || empty($rowPhone['pic_contact'])) {
-        jsonResponse(404, 'PIC WhatsApp number not found for this company_id.');
-    }
-
-    $targets[] = [
-        'company_id'   => $rowPhone['company_id'],
-        'company_name' => $rowPhone['company_name'] ?? '',
-        'pic_contact'  => $rowPhone['pic_contact'],
-    ];
-
-} else {
-    // Cron / HTTP all-companies mode
-    $sqlCompanies = "SELECT company_id, company_name, pic_contact FROM {$coreSchema}.app_company WHERE app_id = ?";
-    $stmtCompanies = $conn->prepare($sqlCompanies);
-    if (!$stmtCompanies) {
-        $msg = 'Database error: unable to prepare company list query.';
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR: {$msg}\n";
-        } else {
-            jsonResponse(500, $msg);
-        }
-        exit;
-    }
-    $stmtCompanies->bind_param('s', $appId);
-    $stmtCompanies->execute();
-    $resultCompanies = $stmtCompanies->get_result();
-
-    while ($row = $resultCompanies->fetch_assoc()) {
-        if (!empty($row['pic_contact'])) {
-            $targets[] = [
-                'company_id'   => $row['company_id'],
-                'company_name' => $row['company_name'] ?? '',
-                'pic_contact'  => $row['pic_contact'],
-            ];
-        }
-    }
-    $stmtCompanies->close();
-
-    if (empty($targets)) {
-        $msg = 'No companies with PIC contact found for this app_id.';
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] WARNING: {$msg}\n";
-        } else {
-            jsonResponse(404, $msg);
-        }
-        exit;
-    }
-}
-
-if ($isCli) {
-    echo "[" . $now->format('Y-m-d H:i:s') . "] Found " . count($targets) . " target(s)\n";
-}
+cronLog($now, 'Cron started');
+$conn    = DB::conn();
+$targets = cronCompanyTargets($conn, $now);
 
 $results    = [];
 $anySuccess = false;
@@ -276,16 +181,12 @@ foreach ($targets as $target) {
     // B20 / A3-038: honour the user's own switch. The recap goes to the company's PIC number; when a user of this company with that
     // number has turned general_notif off (notification/settings.php), the recap is not sent. No settings row = on (the default).
     if (notificationOptedOut($conn, $coreSchema, $schema, (string)$companyId, (string)$picContact)) {
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] Skipped {$companyName} ({$companyId}): PIC turned notifications off\n";
-        }
+        cronLog($now, "Skipped {$companyName} ({$companyId}): PIC turned notifications off");
         $results[] = ['company_id' => $companyId, 'success' => true, 'skipped' => 'opted_out'];
         continue;
     }
 
-    if ($isCli) {
-        echo "[" . $now->format('Y-m-d H:i:s') . "] Processing company: {$companyName} ({$companyId})\n";
-    }
+    cronLog($now, "Processing company: {$companyName} ({$companyId})");
 
     $sqlRecap = "
         SELECT
@@ -311,23 +212,6 @@ foreach ($targets as $target) {
     ";
 
     $stmtRecap = $conn->prepare($sqlRecap);
-    if (!$stmtRecap) {
-        $errMsg = 'Database error: unable to prepare recap query.';
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] ERROR [{$companyId}]: {$errMsg}\n";
-        }
-        logApiError($conn, [
-            'error_level'     => 'error',
-            'http_status'     => 500,
-            'endpoint'        => '/notification/notification.php',
-            'method'          => '',
-            'error_message'   => $errMsg,
-            'user_identifier' => null,
-            'company_id'      => $companyId,
-        ]);
-        $results[] = ['company_id' => $companyId, 'success' => false, 'error' => $errMsg];
-        continue;
-    }
 
     $stmtRecap->bind_param('s', $companyId);
     $stmtRecap->execute();
@@ -385,11 +269,9 @@ foreach ($targets as $target) {
 
     // Once per outlet per week (A3-025); ?debug=1 outside production skips the claim.
     $weekKey = $now->format('o-\\WW');
-    $claimed = ($isDebug ?? false) || cronClaim($conn, $schema, 'weekly_wa_recap', (string)$companyId, $weekKey);
+    $claimed = $isDebug || cronClaim($conn, $schema, 'weekly_wa_recap', (string)$companyId, $weekKey);
     if (!$claimed) {
-        if ($isCli) {
-            echo "[" . $now->format('Y-m-d H:i:s') . "] SKIP [{$companyId}]: already sent this week\n";
-        }
+        cronLog($now, "SKIP [{$companyId}]: already sent this week");
         $results[] = ['company_id' => $companyId, 'success' => true, 'skipped' => 'already_sent'];
         continue;
     }
@@ -399,14 +281,11 @@ foreach ($targets as $target) {
 
     if ($success) {
         $anySuccess = true;
-    } elseif (!($isDebug ?? false)) {
+    } elseif (!$isDebug) {
         cronRelease($conn, $schema, 'weekly_wa_recap', (string)$companyId, $weekKey);
     }
 
-    if ($isCli) {
-        $statusLabel = $success ? 'OK' : 'FAILED';
-        echo "[" . $now->format('Y-m-d H:i:s') . "] WA send [{$companyId}]: {$statusLabel}\n";
-    }
+    cronLog($now, "WA send [{$companyId}]: " . ($success ? 'OK' : 'FAILED'));
 
     // Never echo the PIC number or the raw gateway answer back to the caller (A3-001).
     $results[] = [
@@ -416,16 +295,4 @@ foreach ($targets as $target) {
     ];
 }
 
-// --- Final output ---
-if ($isCli) {
-    echo "[" . $now->format('Y-m-d H:i:s') . "] Done. Overall success: " . ($anySuccess ? 'YES' : 'NO') . "\n";
-} else {
-    $statusCode    = $anySuccess ? 200 : 500;
-    $statusMessage = $anySuccess
-        ? 'WhatsApp recap processed. Check per-company results.'
-        : 'Failed to send WhatsApp recap for all companies.';
-
-    jsonResponse($statusCode, $statusMessage, ['results' => $results]);
-}
-
-exit;
+cronFinish($now, $anySuccess, 'WhatsApp recap processed. Check per-company results.', 'Failed to send WhatsApp recap for all companies.', ['results' => $results]);

@@ -138,15 +138,6 @@ try {
             $company_id = $_GET['company_id'] ?? $company_id;
 
             if (!$company_id) {
-                logApiError($conn, [
-                    'error_level'     => 'error',
-                    'http_status'     => 422,
-                    'endpoint'        => '/abang/status.php',
-                    'method'          => $method,
-                    'error_message'   => 'company_id is required',
-                    'user_identifier' => $decoded->username ?? null,
-                    'company_id'      => null,
-                ]);
                 jsonResponse(422, 'company_id is required');
             }
 
@@ -155,31 +146,12 @@ try {
             break;
 
         default:
-            logApiError($conn, [
-                'error_level'     => 'error',
-                'http_status'     => 405,
-                'endpoint'        => '/abang/status.php',
-                'method'          => $method,
-                'error_message'   => 'Method Not Allowed',
-                'user_identifier' => $decoded->username ?? null,
-                'company_id'      => $decoded->company_id ?? null,
-            ]);
             jsonResponse(405, 'Method Not Allowed');
             break;
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/abang/status.php',
-        'method'          => $method ?? '',
-        'error_message'   => $e->getMessage(),
-        'exception'     => $e,
-        'user_identifier' => null,
-        'company_id'      => null,
-    ]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }

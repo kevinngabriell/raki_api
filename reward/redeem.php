@@ -162,14 +162,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
         mysqli_rollback($conn);
         $release_lock();
         if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-        logApiError($conn, [
-            'error_level'   => 'error',
-            'http_status'   => 500,
-            'endpoint'      => '/reward/redeem.php',
-            'method'        => 'POST',
-            'error_message' => $e->getMessage(),
-            'exception'     => $e,
-        ]);
+        RequestLogger::setException($e);
         jsonResponse(500, 'Redemption failed');
     }
 
@@ -341,16 +334,8 @@ try {
     }
 
 } catch (Throwable $e) {
-    $conn = DB::conn();
     if ($e instanceof ApiException) { throw $e; } // answered by the global handler with its own status
-    logApiError($conn, [
-        'error_level'     => 'error',
-        'http_status'     => 500,
-        'endpoint'        => '/reward/redeem.php',
-        'method'          => $_SERVER['REQUEST_METHOD'] ?? '',
-        'error_message'   => $e->getMessage(),
-        'exception'     => $e,
-    ]);
+    RequestLogger::setException($e);
     jsonResponse(500, 'Internal Server Error');
 }
 
