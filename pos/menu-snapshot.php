@@ -11,6 +11,8 @@ require_once '../log.php';
 require_once __DIR__ . '/../transaction/create-transaction.php';
 require_once '../promo/engine.php';
 require_once '../voucher/engine.php';
+require_once __DIR__ . '/../menu/package_lib.php';
+require_once __DIR__ . '/../menu/package_repo.php';
 
 $decoded = requireAuth();
 
@@ -112,7 +114,8 @@ try {
     $menus = [];
     $stmt = $conn->prepare("SELECT m.menu_id, m.menu_name, m.category_id, cm.category_name, m.price, m.image_url, m.thumb_url, m.sell_outlet, m.sell_abang, m.sugar_ice
         FROM {$schema}.menu m LEFT JOIN {$schema}.category_menu cm ON cm.category_id = m.category_id
-        WHERE m.is_active = 1 AND m.is_archived = 0 ORDER BY m.menu_name, m.menu_id");
+        WHERE m.is_active = 1 AND m.is_archived = 0
+        ORDER BY COALESCE(cm.sort_order, 1000000), m.created_at, m.menu_id"); // same order as GET /menu/menu.php: the POS tabs follow it
     $stmt->execute();
     foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $m) {
         $menus[] = [
@@ -130,39 +133,39 @@ try {
     }
     $stmt->close();
 
-    $packages = [];
-    $stmt = $conn->prepare("SELECT p.package_id, p.package_name, p.package_price, p.image_url, p.thumb_url, p.sell_outlet, p.sell_abang,
+    // Same order and menu rules as the till's GET /menu/package.php. The time window is NOT applied here: the device keeps the
+    // snapshot for hours, so it checks available_* against its own clock when it shows the packages.
+    $stmt = $conn->prepare("SELECT p.package_id, p.package_name, p.package_price, p.image_url, p.thumb_url, p.items, p.sell_outlet, p.sell_abang,
         p.available_from, p.available_to, p.available_days, p.available_time_from, p.available_time_to
-        FROM {$schema}.package p WHERE p.is_active = 1 AND p.is_archived = 0 ORDER BY p.package_name, p.package_id");
+        FROM {$schema}.package p WHERE p.is_active = 1 AND p.is_archived = 0 ORDER BY p.created_at DESC, p.package_id");
     $stmt->execute();
-    foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $p) {
-        $packages[$p['package_id']] = [
+    $rows = array_map('packageDecorate', $stmt->get_result()->fetch_all(MYSQLI_ASSOC));
+    $stmt->close();
+    $menusOf = $rows ? packageMenusByPackage($conn, $schema, array_column($rows, 'package_id')) : [];
+    foreach ($rows as &$row) {
+        $row['menus'] = $menusOf[$row['package_id']] ?? [];
+    }
+    unset($row);
+    $packages = [];
+    foreach (packageApplyMenuRules($rows, packageMenuAvailability($conn, $schema, packageReferencedMenuIds($rows))) as $p) {
+        $menuIds = array_column($p['menus'], 'menu_id');
+        sort($menuIds);
+        $packages[] = [
             'package_id' => $p['package_id'],
             'package_name' => $p['package_name'],
             'package_price' => 0 + $p['package_price'],
             'image_url' => $p['image_url'],
             'thumb_url' => $p['thumb_url'],
-            'sell_outlet' => (int)$p['sell_outlet'],
-            'sell_abang' => (int)$p['sell_abang'],
+            'sell_outlet' => $p['sell_outlet'],
+            'sell_abang' => $p['sell_abang'],
             'available_from' => $p['available_from'],
             'available_to' => $p['available_to'],
             'available_days' => $p['available_days'],
             'available_time_from' => $p['available_time_from'],
             'available_time_to' => $p['available_time_to'],
-            'menu_ids' => [],
+            'menu_ids' => $menuIds,
         ];
     }
-    $stmt->close();
-    $stmt = $conn->prepare("SELECT pm.package_id, pm.menu_id FROM {$schema}.package_menu pm JOIN {$schema}.menu m ON m.menu_id = pm.menu_id
-        WHERE m.is_active = 1 AND m.is_archived = 0 ORDER BY pm.package_id, pm.menu_id");
-    $stmt->execute();
-    foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $pm) {
-        if (isset($packages[$pm['package_id']])) {
-            $packages[$pm['package_id']]['menu_ids'][] = $pm['menu_id'];
-        }
-    }
-    $stmt->close();
-    $packages = array_values($packages);
 
     $data = [
         'company_id' => $company_id,

@@ -56,6 +56,8 @@ check('outside the hours', packageApplyTillRules([$base + ['available_time_from'
 $sold = packageApplyTillRules([$choice], ['m1' => true, 'off' => false], $now);
 check('switched-off choice hidden, pick lowered', [$sold[0]['items'][0]['options'], $sold[0]['items'][0]['pick']], [['m1'], 1]);
 check('no choice left', packageApplyTillRules([$choice], [], $now), []);
+check('menu rules alone ignore the hours (offline snapshot)', count(packageApplyMenuRules([$base + ['available_time_from' => '11:00']], ['m1' => true])), 1);
+check('menu rules alone still drop a switched-off menu', packageApplyMenuRules([$base], ['m1' => false]), []);
 
 echo $failures ? "$failures of $checks checks FAILED\n" : "OK: $checks checks passed\n";
 exit($failures ? 1 : 0);

@@ -86,6 +86,30 @@ const QUEUE_NUMBER_ROLES = ['Outlet'];
 const OFFLINE_SYNC_FUTURE_TOLERANCE_SECONDS = 300;
 const OFFLINE_SYNC_MAX_AGE_HOURS = 72;   // was 24: a sale that is older is quarantined by pos/sync.php, never dropped (A2-007)
 
+// D1-021: an offline sale's time comes from the device, so sync flags (never refuses: the money is already taken) a device
+// clock that differs from the server's, or a sale that reaches the server long after it happened.
+const OFFLINE_SYNC_CLOCK_SKEW_SECONDS = 300;
+const OFFLINE_SYNC_LATE_HOURS = 24;
+
+/**
+ * $sentAt = the device's clock when it sent the batch (null from older clients), $occurredAt = the sale's time.
+ * Returns ['flags' => any of 'device_clock' | 'late_sync', 'clock_skew_seconds' => device minus server, or null].
+ */
+function txnOfflineClockCheck(?string $sentAt, string $occurredAt, int $nowTs): array {
+    $jakarta = new DateTimeZone('Asia/Jakarta');
+    $parse = function (?string $value) use ($jakarta): ?int {
+        if ($value === null || trim($value) === '') { return null; }
+        try { return (new DateTimeImmutable(trim($value), $jakarta))->getTimestamp(); } catch (Exception $e) { return null; }
+    };
+    $sent = $parse($sentAt);
+    $occurred = $parse($occurredAt);
+    $skew = $sent === null ? null : $sent - $nowTs;
+    $flags = [];
+    if ($skew !== null && abs($skew) > OFFLINE_SYNC_CLOCK_SKEW_SECONDS) { $flags[] = 'device_clock'; }
+    if ($occurred !== null && $nowTs - $occurred > OFFLINE_SYNC_LATE_HOURS * 3600) { $flags[] = 'late_sync'; }
+    return ['flags' => $flags, 'clock_skew_seconds' => $skew];
+}
+
 // A2-006: how far back a manager may date a sale (staff always get today's date).
 const TXN_BACKDATE_MAX_DAYS = 62;
 

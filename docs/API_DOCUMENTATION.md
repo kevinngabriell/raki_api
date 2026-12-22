@@ -1148,15 +1148,15 @@ Used by the POS when the device loses internet (raki-dashboard `docs/pos-offline
 
 ### GET /pos/menu-snapshot.php
 
-The data the device keeps while offline. Query: `company_id` (optional, defaults to the token's outlet; other outlets only with access).
+The menu source of both POS screens, online and offline (the device keeps the last copy). Query: `company_id` (optional, defaults to the token's outlet; other outlets only with access).
 
 **Response 200 (`data`):**
 
 | Field | Meaning |
 |-------|---------|
-| `version` | sha1 of the snapshot. Changes when any price, rule, or availability changes. The device compares it before a sale |
-| `menus` | Active, unarchived menus with `price`, category, `sell_outlet`, `sell_abang`, `sugar_ice` |
-| `packages` | Active, unarchived packages with `package_price`, sales channel, availability fields, and `menu_ids` (the components) |
+| `version` | sha1 of the snapshot. Changes when any price, rule, or availability changes. The device redraws the menu when it changes |
+| `menus` | Active, unarchived menus, in the order of `GET /menu/menu.php`, with `price`, category, `sell_outlet`, `sell_abang`, `sugar_ice` |
+| `packages` | Active, unarchived packages whose menus are all on sale, newest first, with `package_price`, sales channel, availability fields, and `menu_ids` (the components). The selling days/hours are NOT applied: the device checks them against its clock |
 | `promos` | Active promos for the company, with their rules as the promo engine reads them (see [Promo](#promo)) |
 | `vouchers` | Active, unexpired vouchers for the company: `voucher_code` (plain code) or `unique_codes_left` (how many unused codes of a batch remain; the codes are not sent), `discount_*`, `min_transaction`, `usage_type`, `max_total_usage`, `used_count`, `channels`, `company_ids`, `scope` |
 | `generated_at` | Jakarta time the snapshot was made |
@@ -1186,6 +1186,8 @@ Sends the saved offline sales in one request. Maximum 50 per request.
 }
 ```
 
+Top-level `sent_at` (ISO 8601, optional) is the device clock at the moment of sending; the server compares it with its own.
+
 Each transaction takes the same fields as [POST /transaction/index.php](#post-transactionindexphp). `occurred_at` is required here. Each sale is saved on its own, so one rejected sale does not stop the others.
 
 **Response 200 (`data`):**
@@ -1203,6 +1205,7 @@ Each transaction takes the same fields as [POST /transaction/index.php](#post-tr
 
 - `created`: saved now. `sync_diff_amount` is set when the device total differed from the server total.
 - `stock_overrun`: `true` when this sale took a menu past its work session's stock (`work_session_stock.qty_start`), counting the session's sales up to this sale's `transaction_date`. The sale is still saved and never refused for stock. The flag is stored on the transaction (`transaction.stock_overrun`, migration `011_pos_stock_overrun.sql`) for reconciliation. Menus with no session stock row are not checked. `summary.stock_overrun` counts the created sales with the flag.
+- `clock_flags` (on `created` only): `device_clock` when `sent_at` differs from the server clock by more than 5 minutes, `late_sync` when `occurred_at` is more than 24 h before the sync. The sale is saved as sent; each flagged sale is written to `app_audit_log` (action `pos.clock_flag`, kept 90 days).
 - `duplicate`: this `client_transaction_id` was saved before. Nothing new was recorded. `stock_overrun` is the saved value.
 - `rejected`: a validation error (422 rules), with `reason`. The device should keep the sale for review.
 - `error`: the server failed on this sale. Safe to retry with the same `client_transaction_id`.
@@ -1277,7 +1280,7 @@ Create a sale transaction. Supports single menus or packages. The sum of all `pa
 | `transaction_date` | datetime | No | Defaults to current Jakarta datetime. Only the date part is stored |
 | `apply_promo` | bool | No | Opt in to the server-side [promo](#promo) discount. See below |
 | `client_transaction_id` | string (UUID) | No | Offline queue only. The device's id for this sale. A repeat with a saved id returns that sale with **200** and `"duplicate": true` instead of recording it again. Stored per company (unique) |
-| `occurred_at` | string (ISO 8601) | No | Offline queue only. When the sale happened on the device. Becomes `transaction_date` (the day) and `created_at` (the time of day). The moment it reached the server is `synced_at`. Rejected with 422 if more than 5 min in the future or older than 24 h (`OFFLINE_SYNC_MAX_AGE_HOURS`, to be confirmed). Sets `synced_at` |
+| `occurred_at` | string (ISO 8601) | No | Offline queue only. When the sale happened on the device. Becomes `transaction_date` (the day) and `created_at` (the time of day). The moment it reached the server is `synced_at`. Rejected with 422 if more than 5 min in the future or older than 72 h (`OFFLINE_SYNC_MAX_AGE_HOURS`). Sets `synced_at` |
 | `latitude`, `longitude` | number | No | Driver GPS, sent together or not at all. Stored on the sale. The native app sends it; the web does not |
 
 **Offline sync (`occurred_at`):** the server recomputes the total from its own prices and always applies promo/voucher rules (`apply_promo` is ignored for these requests). If the payments add up to what the device computed but not to the server total, the sale is still saved and `sync_diff_amount` holds `paid − server total`. Without `occurred_at`, a mismatch is still a 422.

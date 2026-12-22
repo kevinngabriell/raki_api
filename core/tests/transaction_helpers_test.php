@@ -18,4 +18,13 @@ t('pay missing', str_contains(rej(fn()=>txnPreparePayments([['amount'=>1]]))??''
 $staff=(object)['role'=>'Outlet','username'=>'u','company_id'=>'c'];
 t('date staff=today', substr(txnResolveSaleDate(['transaction_date'=>'2000-01-01'],null,$staff,null),0,10)===substr(getCurrentDateTimeJakarta(),0,10));
 t('date offline', txnResolveSaleDate([],'2026-01-01 10:00:00',$staff,null)==='2026-01-01 10:00:00');
+$now=strtotime('2026-01-02T12:00:00+07:00');
+$c=fn($sent,$at)=>txnOfflineClockCheck($sent,$at,$now);
+t('clock ok', $c('2026-01-02T05:00:00.000Z','2026-01-02T04:00:00.000Z')===['flags'=>[],'clock_skew_seconds'=>0]);
+t('clock behind', $c('2026-01-02T03:00:00Z','2026-01-02T02:00:00Z')===['flags'=>['device_clock'],'clock_skew_seconds'=>-7200]);
+t('clock ahead', $c('2026-01-03T05:00:00Z','2026-01-02T04:00:00Z')['flags']===['device_clock']);
+t('clock tolerance', $c('2026-01-02T05:05:00Z','2026-01-02T04:00:00Z')['flags']===[]);
+t('late sync', $c('2026-01-02T05:00:00Z','2026-01-01T04:00:00Z')['flags']===['late_sync']);
+t('old client', $c(null,'2026-01-02T04:00:00Z')===['flags'=>[],'clock_skew_seconds'=>null]);
+t('bad sent_at', $c('x y z','2026-01-02T04:00:00Z')['clock_skew_seconds']===null);
 echo $fail?"FAILED\n":"ALL OK\n"; exit($fail?1:0);
