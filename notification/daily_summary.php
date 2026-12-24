@@ -133,6 +133,11 @@ foreach ($targets as $target) {
     }
 
     cronLog($now, "WA send [{$companyId}]: " . ($success ? 'OK' : 'FAILED'));
+    if (!$success) {
+        // Keep the reason (WAHA status, curl error, timeout) in the log: without it a failed night cannot be diagnosed.
+        $reason = json_encode(array_intersect_key($waResult, array_flip(['error', 'message', 'status', 'http_code', 'curl_error', 'response'])), JSON_UNESCAPED_UNICODE);
+        cronLog($now, "WA send [{$companyId}] reason: " . substr((string)$reason, 0, 500));
+    }
 
     $results[] = [
         'company_id'   => $companyId,
