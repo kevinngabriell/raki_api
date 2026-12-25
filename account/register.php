@@ -5,6 +5,7 @@ require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
+require_once __DIR__ . '/turnstile.php';
 
 // Company id for a company code: the id, false when the code is inactive, or null when no active
 // company has it. A code that was replaced no longer exists, so it reads as "not found".
@@ -56,6 +57,8 @@ function register($conn, array $input){
 
     // A1-004: public endpoint that creates company/user rows (and lets people guess company codes): cap per IP.
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('register_ip', getUserIP()), 10, 3600));
+
+    turnstileRequire($input);
 
     $validated = accountValidateRegistration($input);
     if (isset($validated['error'])) {

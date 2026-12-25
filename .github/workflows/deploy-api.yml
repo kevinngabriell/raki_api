@@ -82,3 +82,20 @@ jobs:
       # Jalur rollback PM2 (127.0.0.1:8082) dibiarkan hidup; simpan daftar proses seperti sebelumnya.
       - name: Save PM2 process list
         run: pm2 save
+
+      # Smoke check pasca-deploy lewat nginx + php-fpm (A1-029). Kode yang diharapkan:
+      #   profile.php tanpa token = 401, //.env = 404 (nginx menormalkan //), migrasi .sql = 404 (blocklist).
+      # Gagal = job merah. Rollback manual: lihat deploy/cutover-php-fpm.sh --rollback atau deploy ulang commit sebelumnya.
+      - name: Smoke check
+        run: |
+          base="https://getmovira.com/raki-api"
+          fail=0
+          check() {
+            code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$1" || echo 000)
+            echo "$2 -> HTTP $code (expect $3)"
+            [ "$code" = "$3" ] || fail=1
+          }
+          check "$base/account/profile.php" "profile without token" 401
+          check "$base//.env" "dotenv via //" 404
+          check "$base/migrations/027_session_revoked.sql" "migration file" 404
+          test "$fail" = "0" || { echo "SMOKE CHECK FAILED"; exit 1; }
