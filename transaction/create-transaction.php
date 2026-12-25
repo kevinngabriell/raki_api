@@ -906,6 +906,15 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
     // Promo and voucher below judge the sale date from $input, so they must see this validated date.
     $input['transaction_date'] = $transaction_date;
 
+    // D2-033: an Owner/Mitra sale dated before today (or an edit that moves the sale to an earlier day) needs a reason.
+    // It is written to the audit log after the commit (see below).
+    $backdate_reason = null;
+    $saleDay = substr((string)$transaction_date, 0, 10);
+    if ($occurred_at === null && accessIsManager($actor) && $saleDay < substr(getCurrentDateTimeJakarta(), 0, 10)
+        && (!$edit || $saleDay !== substr((string)$edit['transaction_date'], 0, 10))) {
+        $backdate_reason = transactionRequireReason($input['reason'] ?? null);
+    }
+
     // Items structure: [{ menu_id, quantity, unit_price }] or [{ package_id, quantity, unit_price }]
     $items = $input['items'];
     $sale_channel_for_check = sellableChannel($role, $input['channel'] ?? null);
@@ -992,6 +1001,10 @@ function createTransaction($conn, $schema, $input, $username, $role = null, $tok
         setoranReopen($conn, $schema, (string)$company_id, (string)$transaction_date);
         if ($edit) {
             setoranReopen($conn, $schema, (string)$company_id, (string)$edit['transaction_date']);
+        }
+        if ($backdate_reason !== null) {
+            auditLog($conn, $actor, $edit ? 'transaction.backdate_edit' : 'transaction.backdate', 'transaction', (string)$transaction_id,
+                null, ['transaction_date' => $transaction_date, 'total_amount' => (int)$total_amount], $backdate_reason);
         }
 
         // Outlet-created transactions are recapped once a day (18:00 WIB) instead of

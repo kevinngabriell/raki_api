@@ -6,6 +6,8 @@ require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
 require_once __DIR__ . '/../account/account_rules.php';
+require_once __DIR__ . '/../core/Access.php';
+require_once __DIR__ . '/../core/Stamp.php';
 
 // Bytes of randomness in a redemption code (2 hex characters per byte).
 const REDEEM_CODE_BYTES = 4;
@@ -98,7 +100,7 @@ function createRedemption($conn, $schema, $input, $user_id, $company_id, $userna
     try {
         $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) AS balance
              FROM {$schema}.member_point_ledger
-             WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
+             WHERE user_id = ? AND company_id = ?");
         $stmt->bind_param('ss', $user_id, $company_id);
         $stmt->execute();
         $balance = (int)$stmt->get_result()->fetch_assoc()['balance'];
@@ -317,9 +319,19 @@ try {
             break;
 
         case 'POST':
-            $user_id = resolveUserId($conn, $token_username);
-            if (!$user_id) jsonResponse(404, 'User not found');
             $input = json_decode(file_get_contents('php://input'), true);
+            $member_user_id = is_array($input) ? ($input['member_user_id'] ?? null) : null;
+            if ($member_user_id !== null) {
+                // A2-031 / B8: the till redeems a free drink for a member. Only staff of the member's own outlet may do it.
+                if (accessIsManager($decoded)) {
+                    requireCompanyAccess($conn, $decoded, $token_company);
+                }
+                $user_id = stampResolveMember($conn, MOVIRA_CORE_SCHEMA, $member_user_id, $token_company);
+                if (!$user_id) jsonResponse(404, 'Member tidak ditemukan di outlet ini');
+            } else {
+                $user_id = resolveUserId($conn, $token_username);
+                if (!$user_id) jsonResponse(404, 'User not found');
+            }
             createRedemption($conn, $schema, $input, $user_id, $token_company, $token_username);
             break;
 

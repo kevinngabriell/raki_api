@@ -156,5 +156,12 @@ check('username columns: the original four are covered', array_values(array_filt
     fn($c) => !in_array($c, ACCOUNT_USERNAME_COLUMNS, true))), []);
 check('username columns: log tables are not rewritten', array_values(array_filter(ACCOUNT_USERNAME_COLUMNS, fn($c) => in_array($c[0], ['log_request', 'audit_log'], true))), []);
 
+// --- D2-031: every validation error names its field (error.field) ---
+check('registration: taken-field errors carry field', accountValidateRegistration(array_merge($base, ['email'=>'bukan-email']))['field'], 'email');
+check('registration: username error names username', accountValidateRegistration(array_merge($base, ['username'=>'ADI']))['field'], 'username');
+check('registration: password policy error names password', accountValidateRegistration(array_merge($base, ['password'=>'pendek']))['field'], 'password');
+check('profile: bad email names email', accountValidateProfileUpdate(['email'=>'x'], ['username'=>'a', 'email'=>'a@b.co', 'first_name'=>'A', 'phone_number'=>'6281234567890', 'language'=>'id'])['field'], 'email');
+check('profile: no-change error has no field', array_key_exists('field', accountValidateProfileUpdate(['first_name'=>'A'], ['first_name'=>'A'])), false);
+
 echo $failures === 0 ? "OK: $checks checks passed\n" : "\n$failures of $checks checks FAILED\n";
 exit($failures === 0 ? 0 : 1);

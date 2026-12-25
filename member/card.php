@@ -38,7 +38,7 @@ function getMemberCard($conn, $schema, $username, $company_id) {
     // 2. Current points balance
     $stmtBal = $conn->prepare("SELECT COALESCE(SUM(points), 0) AS balance
          FROM {$schema}.member_point_ledger
-         WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
+         WHERE user_id = ? AND company_id = ?");
 
     if (!$stmtBal) {
         jsonResponse(500, 'Failed to prepare statement');

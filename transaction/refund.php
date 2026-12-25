@@ -5,7 +5,7 @@
 // date, not the sale's date, so a setoran that was already finished never changes; reports and setoran subtract it on its own
 // date (docs/DESIGN_VOID_REFUND.md). Owner / Mitra only.
 // Rules: sale must be 'completed'; within TRANSACTION_REFUND_WINDOW_DAYS of the sale; total refunded <= total_amount;
-// method must be one the sale was paid with. `items` ([{detail_id, quantity}]) gives those cups back: bonus cups, session
+// method must be one the sale was paid with. A refund also takes back the sale's stamp (core/Stamp.php). `items` ([{detail_id, quantity}]) gives those cups back: bonus cups, session
 // stock and cup reports subtract them (transaction_refund_item, trxNetQty). Without items only money is returned.
 
 require_once '../connection/db.php';
@@ -180,6 +180,8 @@ try {
             $stmt->close();
         }
 
+        // A refund takes the sale's stamp back too (A2-031 / B8: one sale = one stamp, reversed on refund or void).
+        stampReverse($conn, $schema, $transactionId, $actor);
         writeTransactionAudit($conn, $schema, $trx, 'refund', $decoded, $reason, transactionSnapshot($conn, $schema, $transactionId));
         $conn->commit();
     } catch (Throwable $e) {

@@ -13,7 +13,11 @@ final class Response
         ], $httpCode);
     }
 
-    public static function error(string $code, string $message, int $httpStatus, array $details = []): never
+    /**
+     * $field: the request field the error belongs to (D2-031), so the UI can show it under the right input without matching text.
+     * error.field is always present in the envelope (null when the error is not about one field).
+     */
+    public static function error(string $code, string $message, int $httpStatus, array $details = [], ?string $field = null): never
     {
         $requestId = RequestLogger::requestId();
 
@@ -27,6 +31,7 @@ final class Response
                 'message'     => $message,
                 'http_status' => $httpStatus,
                 'details'     => $details,
+                'field'       => $field,
                 'request_id'  => $requestId,
             ],
         ], $httpStatus);

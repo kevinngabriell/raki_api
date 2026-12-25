@@ -5,7 +5,7 @@ name: Deploy Raki API
 on:
   push:
     branches:
-      - main
+      - main   # ganti kalau branchnya beda
 
 permissions:
   contents: read
@@ -13,10 +13,45 @@ permissions:
 concurrency:
   group: deploy-raki-api-production
   cancel-in-progress: false
-      - main   # ganti kalau branchnya beda
 
 jobs:
+  # Gerbang kualitas: deploy hanya jalan kalau job ini hijau (A1-029).
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, server1]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Sintaks semua file PHP di repo (selain vendor dan folder yang tidak dideploy): satu typo tidak boleh sampai ke produksi.
+      - name: Lint PHP
+        run: |
+          fail=0
+          while IFS= read -r f; do php -l "$f" >/dev/null || { echo "SYNTAX ERROR: $f"; fail=1; }; done < <(find . -name '*.php' -not -path './vendor/*' -not -path './.git/*' -not -path './.history/*' -not -path './.claude/*' -not -path './.opencode/*')
+          test "$fail" = "0"
+
+      # Validasi composer.json dan kesesuaian composer.lock (hanya jika composer terpasang di runner).
+      - name: Composer validate
+        run: |
+          if command -v composer >/dev/null 2>&1; then
+            composer validate --no-interaction --no-check-publish
+          else
+            echo "composer tidak terpasang di runner, langkah dilewati"
+          fi
+
+      # Tes PHP tanpa DB/jaringan. Setiap *_test.php di luar vendor/ dijalankan; satu gagal = job gagal.
+      - name: Run PHP tests
+        run: |
+          fail=0
+          while IFS= read -r t; do
+            echo "== $t"
+            php "$t" || { echo "TEST FAILED: $t"; fail=1; }
+          done < <(find . -name '*_test.php' -not -path './vendor/*' | sort)
+          test "$fail" = "0"
+
   deploy-raki-api:
+    needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, server1]
 
@@ -27,34 +62,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # Hanya kode yang dibutuhkan web/PHP yang dikirim ke document root. `storage/` dan file yang hanya ada di server
+      # (log, upload lokal) dikecualikan dari --delete. Folder dev, dokumentasi, migrasi SQL (dijalankan manual), tes,
+      # dan konfigurasi CI tidak ikut ke server.
       - name: Sync files to server directory
         run: |
           mkdir -p "$APP_DIR"
           rsync -a --delete \
-            --exclude=".git" \
-            --exclude=".github" \
-            --exclude=".env" \
+            --exclude=".git/" \
+            --exclude=".github/" \
+            --exclude=".env" --exclude=".env.*" \
             --exclude="storage/" \
             --exclude=".claude/" --exclude=".opencode/" --exclude=".history/" --exclude=".DS_Store" \
             --exclude="docs/" --exclude="*.md" \
+            --exclude="migrations/" \
+            --exclude="tests/" --exclude="*_test.php" \
             ./ "$APP_DIR"/
 
-      # Sintaks semua file PHP di repo (selain vendor): satu typo tidak boleh sampai ke produksi (A1-029).
-      - name: Lint PHP
-        run: |
-          cd "$APP_DIR"
-          fail=0
-          while IFS= read -r f; do php -l "$f" >/dev/null || { echo "SYNTAX ERROR: $f"; fail=1; }; done < <(find . -name '*.php' -not -path './vendor/*')
-          test "$fail" = "0"
-
-      # Tes PHP tanpa DB/jaringan (router, object storage, aturan akun, ...). Gagal = deploy berhenti sebelum restart.
-      - name: Run PHP tests
-        run: |
-          cd "$APP_DIR"
-          # Every *_test.php outside vendor/ (a new test is picked up without editing this list, A3-041).
-          for t in $(find . -name '*_test.php' -not -path './vendor/*' | sort); do
-            echo "== $t"
-            php "$t"
-          done
-
-          pm2 save
+      # Jalur rollback PM2 (127.0.0.1:8082) dibiarkan hidup; simpan daftar proses seperti sebelumnya.
+      - name: Save PM2 process list
+        run: pm2 save

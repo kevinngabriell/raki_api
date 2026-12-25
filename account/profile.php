@@ -33,7 +33,7 @@ function profilePhoneOtpRequest(mysqli $conn, array $current, string $newPhone):
     $n = (int)($stmt->get_result()->fetch_assoc()['n'] ?? 0);
     $stmt->close();
     if ($n >= 10) {
-        jsonResponse(429, 'Terlalu banyak permintaan kode ke nomor HP ini. Coba lagi besok.');
+        jsonResponse(429, 'Terlalu banyak permintaan kode ke nomor HP ini. Coba lagi besok.', ['field' => 'phone_number', 'reason' => 'too_many_requests']);
     }
 
     $otp      = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -55,7 +55,7 @@ function profilePhoneOtpRequest(mysqli $conn, array $current, string $newPhone):
     $created = $stmt->affected_rows === 1;
     $stmt->close();
     if (!$created) {
-        jsonResponse(429, 'Tunggu 2–3 menit sebelum meminta kode baru ke nomor HP ini', ['reason' => 'too_soon', 'retry_in' => $cooldown]);
+        jsonResponse(429, 'Tunggu 2–3 menit sebelum meminta kode baru ke nomor HP ini', ['field' => 'phone_number', 'reason' => 'too_soon', 'retry_in' => $cooldown]);
     }
 
     $text = "Kode verifikasi nomor WhatsApp baru RAKI Anda: $otp\nBerlaku selama 5 menit.\nJangan bagikan kode ini kepada siapapun.";
@@ -105,7 +105,7 @@ function profilePhoneOtpVerify(mysqli $conn, array $current, string $newPhone, s
     $purpose    = PROFILE_PHONE_OTP_PURPOSE;
     $identifier = '+' . $newPhone;
     $identity   = (string)($current['identity_id'] ?? '');
-    $wrong      = static fn() => jsonResponse(422, 'Kode OTP nomor HP salah atau sudah kedaluwarsa');
+    $wrong      = static fn() => jsonResponse(422, 'Kode OTP nomor HP salah atau sudah kedaluwarsa', ['field' => 'phone_otp', 'reason' => 'invalid_otp']);
 
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('profile_phone_verify_user', (string)$current['username']), 10, 900));
 
@@ -130,7 +130,7 @@ function profilePhoneOtpVerify(mysqli $conn, array $current, string $newPhone, s
     $max = ACCOUNT_RESET_OTP_MAX_ATTEMPTS;
     if ((int)$row['attempt_count'] >= $max) {
         $burn($row['otp_id']);
-        jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['reason' => 'too_many_attempts']);
+        jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['field' => 'phone_otp', 'reason' => 'too_many_attempts']);
     }
 
     // Claim the attempt before comparing, so parallel guesses cannot slip under the limit (same as forgot_password.php).
@@ -141,13 +141,13 @@ function profilePhoneOtpVerify(mysqli $conn, array $current, string $newPhone, s
     $stmt->close();
     if (!$claimed) {
         $burn($row['otp_id']);
-        jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['reason' => 'too_many_attempts']);
+        jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['field' => 'phone_otp', 'reason' => 'too_many_attempts']);
     }
 
     if (!hash_equals($row['otp_hash'], otpHash($otp))) {
         if ((int)$row['attempt_count'] + 1 >= $max) {
             $burn($row['otp_id']);
-            jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['reason' => 'too_many_attempts']);
+            jsonResponse(429, 'Terlalu banyak kode salah. Minta kode baru.', ['field' => 'phone_otp', 'reason' => 'too_many_attempts']);
         }
         $wrong();
     }
@@ -203,14 +203,14 @@ function updateUserProfile($conn, $decoded, $input) {
 
     $validated = accountValidateProfileUpdate($input, $current);
     if (isset($validated['error'])) {
-        jsonResponse(422, $validated['error']);
+        jsonResponse(422, $validated['error'], ['field' => $validated['field'] ?? null]);
     }
     $changes = $validated['changes'];
 
     if ($validated['needs_password']) {
         $password = is_array($input) ? ($input['current_password'] ?? '') : '';
         if (!is_string($password) || $password === '') {
-            jsonResponse(422, 'Password saat ini wajib diisi untuk mengubah username, email, atau nomor HP.');
+            jsonResponse(422, 'Password saat ini wajib diisi untuk mengubah username, email, atau nomor HP.', ['field' => 'current_password']);
         }
         // A1-004: current_password is a password oracle (403 vs 200): lock it out like login.
         $pwKey = RateLimiter::key('profile_pw', $tokenUsername);
@@ -218,7 +218,7 @@ function updateUserProfile($conn, $decoded, $input) {
         if (authPasswordCheck($conn, $password, (string)$current['password']) === 'fail') {
             RateLimiter::enforce(RateLimiter::hit($pwKey, 5, 900));
             // 403, not 401: the token is fine, and 401 would sign the app out.
-            jsonResponse(403, 'Password saat ini salah');
+            jsonResponse(403, 'Password saat ini salah', ['field' => 'current_password', 'reason' => 'wrong_password']);
         }
         RateLimiter::clear($pwKey);
     }
@@ -232,7 +232,7 @@ function updateUserProfile($conn, $decoded, $input) {
         $taken = $stmt->get_result()->num_rows > 0;
         $stmt->close();
         if ($taken) {
-            jsonResponse(409, 'Username sudah dipakai');
+            jsonResponse(409, 'Username sudah dipakai', ['field' => 'username', 'reason' => 'taken']);
         }
     }
 
@@ -245,7 +245,7 @@ function updateUserProfile($conn, $decoded, $input) {
         $taken = $stmt->get_result()->num_rows > 0;
         $stmt->close();
         if ($taken) {
-            jsonResponse(409, 'Nomor HP sudah terdaftar');
+            jsonResponse(409, 'Nomor HP sudah terdaftar', ['field' => 'phone_number', 'reason' => 'taken']);
         }
     }
 
@@ -279,7 +279,7 @@ function updateUserProfile($conn, $decoded, $input) {
     } catch (mysqli_sql_exception $e) {
         // Lost a race with a concurrent change to the same username.
         if ($e->getCode() === 1062) {
-            jsonResponse(409, 'Username sudah dipakai');
+            jsonResponse(409, 'Username sudah dipakai', ['field' => 'username', 'reason' => 'taken']);
         }
         throw $e;
     }
