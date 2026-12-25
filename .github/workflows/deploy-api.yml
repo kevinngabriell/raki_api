@@ -41,13 +41,15 @@ jobs:
           fi
 
       # Tes PHP tanpa DB/jaringan. Setiap *_test.php di luar vendor/ dijalankan; satu gagal = job gagal.
+      # Tes yang butuh database raki_dev (dijalankan manual) dikecualikan di sini.
       - name: Run PHP tests
         run: |
           fail=0
           while IFS= read -r t; do
             echo "== $t"
             php "$t" || { echo "TEST FAILED: $t"; fail=1; }
-          done < <(find . -name '*_test.php' -not -path './vendor/*' | sort)
+          done < <(find . -name '*_test.php' -not -path './vendor/*' \
+            -not -name 'transaction_integration_test.php' -not -name 'wa_outbox_test.php' | sort)
           test "$fail" = "0"
 
   deploy-raki-api:
