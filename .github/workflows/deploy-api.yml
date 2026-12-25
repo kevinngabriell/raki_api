@@ -62,6 +62,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # Snapshot versi yang sedang berjalan sebagai "last known good" (A1-029). Hardlink: tidak memakan ruang untuk file yang sama,
+      # dan rsync di langkah berikutnya menulis file baru (rename), jadi isi snapshot tidak ikut berubah.
+      # Docroot nginx masih menunjuk ke $APP_DIR, jadi rollback dilakukan dengan menyalin snapshot kembali ke sana.
+      - name: Snapshot current version
+        id: snapshot
+        run: |
+          mkdir -p "$APP_DIR"
+          rm -rf "$APP_DIR.prev"
+          cp -al "$APP_DIR" "$APP_DIR.prev"
+          echo "snapshot: $(find "$APP_DIR.prev" -type f | wc -l) file di $APP_DIR.prev"
+
       # Hanya kode yang dibutuhkan web/PHP yang dikirim ke document root. `storage/` dan file yang hanya ada di server
       # (log, upload lokal) dikecualikan dari --delete. Folder dev, dokumentasi, migrasi SQL (dijalankan manual), tes,
       # dan konfigurasi CI tidak ikut ke server.
@@ -99,3 +110,17 @@ jobs:
           check "$base//.env" "dotenv via //" 404
           check "$base/migrations/027_session_revoked.sql" "migration file" 404
           test "$fail" = "0" || { echo "SMOKE CHECK FAILED"; exit 1; }
+
+      # Rollback otomatis: jika sync atau smoke check gagal, kembalikan isi snapshot ke $APP_DIR. storage/ dan .env
+      # dikecualikan, jadi log dan konfigurasi server tidak ikut kembali.
+      - name: Roll back on failure
+        if: failure() && steps.snapshot.outcome == 'success'
+        run: |
+          echo "Deploy gagal, mengembalikan $APP_DIR ke versi sebelumnya"
+          # --checksum: bandingkan isi, bukan mtime+ukuran. Versi lama dan baru bisa punya ukuran dan mtime yang sama.
+          rsync -a --checksum --delete \
+            --exclude=".env" --exclude=".env.*" \
+            --exclude="storage/" \
+            "$APP_DIR.prev"/ "$APP_DIR"/
+          echo "Rollback selesai. Job tetap merah agar deploy yang gagal terlihat."
+          exit 1
