@@ -54,11 +54,11 @@ function createOrderTransaction($conn, $schema, $input, $username){
         }
 
         $ingredient_id = trim($it['ingredient_id']);
-        $qty           = $it['qty'];
+        $qty           = supplyQtyNormalize($it['qty']); // D2-025: > 0, at most 3 decimals, kept as a decimal string
         $unit_price    = $it['unit_price'];
 
-        if (!is_numeric($qty) || $qty <= 0) {
-            jsonResponse(422, "Invalid qty at index $idx. Must be numeric and > 0.");
+        if ($qty === null) {
+            jsonResponse(422, "Invalid qty at index $idx. Must be a number > 0 with at most 3 decimals.");
         }
         if (!is_numeric($unit_price) || $unit_price < 0) {
             jsonResponse(422, "Invalid unit_price at index $idx. Must be numeric and >= 0.");
@@ -76,6 +76,9 @@ function createOrderTransaction($conn, $schema, $input, $username){
         if ((int)$ing['is_active'] !== 1) {
             jsonResponse(422, "Bahan nonaktif tidak bisa dipesan (index $idx)");
         }
+        if (supplyIngredientIsWhole($conn, $schema, $ingredient_id) && supplyQtyNormalize($qty, false, true) === null) {
+            jsonResponse(422, "Bahan ini dipesan per satuan utuh, qty tidak boleh pecahan (index $idx)");
+        }
 
         // The price comes from the catalog. A bahan without a catalog price is refused, not priced by whatever the client sent (A3-039).
         if ($ing['price'] === null) {
@@ -83,7 +86,7 @@ function createOrderTransaction($conn, $schema, $input, $username){
         }
         $prepared_items[] = [
             'ingredient_id' => $ingredient_id,
-            'qty'           => (float)$qty,
+            'qty'           => $qty,
             'unit_price'    => (float)$ing['price'],
         ];
     }
@@ -148,7 +151,7 @@ function createOrderTransaction($conn, $schema, $input, $username){
             }
 
             $stmtDetail->bind_param(
-                'sssddsss',
+                'ssssdsss',
                 $detail_id,
                 $supply_order_id,
                 $item['ingredient_id'],
@@ -225,6 +228,7 @@ function getSupplyOrderDetail($conn, $schema, $order_id){
     $details = [];
     if ($detailRes) {
         while ($row = $detailRes->fetch_assoc()) {
+            $row['qty'] = supplyQtyOut($row['qty']); // D2-025: a number with up to 3 decimals
             $details[] = $row;
         }
     }

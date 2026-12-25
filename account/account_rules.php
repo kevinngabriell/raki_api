@@ -113,64 +113,64 @@ function accountValidateRegistration($input): array {
     $appId    = trim((string)($input['app_id'] ?? ACCOUNT_RAKI_APP_ID));
 
     if ($username === '') {
-        return ['error' => 'Username wajib diisi.'];
+        return ['error' => 'Username wajib diisi.', 'field' => 'username'];
     }
     if (!preg_match('/^[a-z0-9.]+$/', $username)) {
-        return ['error' => 'Username hanya boleh berisi huruf kecil, angka, dan titik.'];
+        return ['error' => 'Username hanya boleh berisi huruf kecil, angka, dan titik.', 'field' => 'username'];
     }
     if (strlen($username) > 50) {
-        return ['error' => 'Username maksimal 50 karakter.'];
+        return ['error' => 'Username maksimal 50 karakter.', 'field' => 'username'];
     }
     if (($pwError = authPasswordPolicyError($password)) !== null) {
-        return ['error' => $pwError];
+        return ['error' => $pwError, 'field' => 'password'];
     }
     if (accountIsBlockedPassword($password)) {
-        return ['error' => 'Password ini tidak boleh dipakai. Buat password lain.'];
+        return ['error' => 'Password ini tidak boleh dipakai. Buat password lain.', 'field' => 'password'];
     }
     if ($fullName === '') {
-        return ['error' => 'Nama lengkap wajib diisi.'];
+        return ['error' => 'Nama lengkap wajib diisi.', 'field' => 'full_name'];
     }
     if (mb_strlen($fullName) > 100) {
-        return ['error' => 'Nama lengkap maksimal 100 karakter.'];
+        return ['error' => 'Nama lengkap maksimal 100 karakter.', 'field' => 'full_name'];
     }
     if (trim((string)($input['phone_number'] ?? '')) === '') {
-        return ['error' => 'Nomor HP wajib diisi.'];
+        return ['error' => 'Nomor HP wajib diisi.', 'field' => 'phone_number'];
     }
     $phone = accountNormalizePhone($input['phone_number']);
     if ($phone === null) {
-        return ['error' => 'Nomor HP tidak valid. Gunakan nomor Indonesia yang diawali 62, 10–15 digit.'];
+        return ['error' => 'Nomor HP tidak valid. Gunakan nomor Indonesia yang diawali 62, 10–15 digit.', 'field' => 'phone_number'];
     }
     if ($email === '') {
-        return ['error' => 'Email wajib diisi.'];
+        return ['error' => 'Email wajib diisi.', 'field' => 'email'];
     }
     if (strlen($email) > 100 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-        return ['error' => 'Format email tidak valid.'];
+        return ['error' => 'Format email tidak valid.', 'field' => 'email'];
     }
     // This endpoint only signs people up for RAKI (login.php only accepts RAKI users).
     if ($appId !== ACCOUNT_RAKI_APP_ID) {
-        return ['error' => 'App ID tidak valid.'];
+        return ['error' => 'App ID tidak valid.', 'field' => 'app_id'];
     }
 
     // Missing account_type = Mitra/Franchise (what older clients send).
     $accountType = strtolower(trim((string)($input['account_type'] ?? ACCOUNT_TYPE_MITRA)));
     if (!in_array($accountType, [ACCOUNT_TYPE_MITRA, ACCOUNT_TYPE_ABANG], true)) {
-        return ['error' => 'Jenis akun tidak valid.'];
+        return ['error' => 'Jenis akun tidak valid.', 'field' => 'account_type'];
     }
     $companyCode = '';
     $businessName = '';
     if ($accountType === ACCOUNT_TYPE_ABANG) {
         $companyCode = accountNormalizeCompanyCode($input['company_code'] ?? '');
         if ($companyCode === '') {
-            return ['error' => 'Masukkan kode perusahaan dari owner outlet kamu.'];
+            return ['error' => 'Masukkan kode perusahaan dari owner outlet kamu.', 'field' => 'company_code'];
         }
     } else {
         // Mitra/Franchise names the outlet it owns; sign-up creates that outlet (app_company).
         $businessName = trim((string)($input['business_name'] ?? ''));
         if ($businessName === '') {
-            return ['error' => 'Nama outlet wajib diisi.'];
+            return ['error' => 'Nama outlet wajib diisi.', 'field' => 'business_name'];
         }
         if (mb_strlen($businessName) > ACCOUNT_BUSINESS_NAME_MAX) {
-            return ['error' => 'Nama outlet maksimal ' . ACCOUNT_BUSINESS_NAME_MAX . ' karakter.'];
+            return ['error' => 'Nama outlet maksimal ' . ACCOUNT_BUSINESS_NAME_MAX . ' karakter.', 'field' => 'business_name'];
         }
     }
 
@@ -207,10 +207,10 @@ function accountValidateProfileUpdate($input, array $current): array {
     if (array_key_exists('first_name', $input)) {
         $firstName = is_string($input['first_name']) ? trim($input['first_name']) : '';
         if ($firstName === '') {
-            return ['error' => 'Nama depan wajib diisi.'];
+            return ['error' => 'Nama depan wajib diisi.', 'field' => 'first_name'];
         }
         if (mb_strlen($firstName) > 100) {
-            return ['error' => 'Nama depan maksimal 100 karakter.'];
+            return ['error' => 'Nama depan maksimal 100 karakter.', 'field' => 'first_name'];
         }
         if ($firstName !== (string)($current['first_name'] ?? '')) {
             $changes['first_name'] = $firstName;
@@ -220,13 +220,13 @@ function accountValidateProfileUpdate($input, array $current): array {
     if (array_key_exists('username', $input)) {
         $username = is_string($input['username']) ? trim($input['username']) : '';
         if ($username === '') {
-            return ['error' => 'Username wajib diisi.'];
+            return ['error' => 'Username wajib diisi.', 'field' => 'username'];
         }
         if (!preg_match('/^[a-z0-9.]+$/', $username)) {
-            return ['error' => 'Username hanya boleh berisi huruf kecil, angka, dan titik.'];
+            return ['error' => 'Username hanya boleh berisi huruf kecil, angka, dan titik.', 'field' => 'username'];
         }
         if (strlen($username) > 50) {
-            return ['error' => 'Username maksimal 50 karakter.'];
+            return ['error' => 'Username maksimal 50 karakter.', 'field' => 'username'];
         }
         if ($username !== (string)($current['username'] ?? '')) {
             $changes['username'] = $username;
@@ -236,7 +236,7 @@ function accountValidateProfileUpdate($input, array $current): array {
     if (array_key_exists('email', $input)) {
         $email = is_string($input['email']) ? trim($input['email']) : '';
         if ($email === '' || strlen($email) > 100 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-            return ['error' => 'Format email tidak valid.'];
+            return ['error' => 'Format email tidak valid.', 'field' => 'email'];
         }
         if ($email !== (string)($current['email'] ?? '')) {
             $changes['email'] = $email;
@@ -246,7 +246,7 @@ function accountValidateProfileUpdate($input, array $current): array {
     if (array_key_exists('phone_number', $input)) {
         $phone = accountNormalizePhone(is_string($input['phone_number']) ? $input['phone_number'] : '');
         if ($phone === null) {
-            return ['error' => 'Nomor HP tidak valid. Gunakan nomor Indonesia yang diawali 62, 10–15 digit.'];
+            return ['error' => 'Nomor HP tidak valid. Gunakan nomor Indonesia yang diawali 62, 10–15 digit.', 'field' => 'phone_number'];
         }
         // Older rows may hold 08… or +62…; the same number in another format is not a change.
         $currentPhone = accountNormalizePhone($current['phone_number'] ?? '');
@@ -258,7 +258,7 @@ function accountValidateProfileUpdate($input, array $current): array {
     if (array_key_exists('language', $input)) {
         $language = is_string($input['language']) ? strtolower(trim($input['language'])) : '';
         if (!in_array($language, ACCOUNT_LANGUAGES, true)) {
-            return ['error' => "Bahasa harus 'id' atau 'en'."];
+            return ['error' => "Bahasa harus 'id' atau 'en'.", 'field' => 'language'];
         }
         if ($language !== (string)($current['language'] ?? '')) {
             $changes['language'] = $language;

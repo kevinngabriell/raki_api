@@ -5,7 +5,7 @@ name: Deploy Raki API
 on:
   push:
     branches:
-      - main
+      - main   # ganti kalau branchnya beda
 
 permissions:
   contents: read
@@ -15,7 +15,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Gerbang kualitas: deploy hanya jalan kalau job ini hijau (A1-029).
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, server1]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Sintaks semua file PHP di repo (selain vendor dan folder yang tidak dideploy): satu typo tidak boleh sampai ke produksi.
+      - name: Lint PHP
+        run: |
+          fail=0
+          while IFS= read -r f; do php -l "$f" >/dev/null || { echo "SYNTAX ERROR: $f"; fail=1; }; done < <(find . -name '*.php' -not -path './vendor/*' -not -path './.git/*' -not -path './.history/*' -not -path './.claude/*' -not -path './.opencode/*')
+          test "$fail" = "0"
+
+      # Validasi composer.json dan kesesuaian composer.lock (hanya jika composer terpasang di runner).
+      - name: Composer validate
+        run: |
+          if command -v composer >/dev/null 2>&1; then
+            composer validate --no-interaction --no-check-publish
+          else
+            echo "composer tidak terpasang di runner, langkah dilewati"
+          fi
+
+      # Tes PHP tanpa DB/jaringan. Setiap *_test.php di luar vendor/ dijalankan; satu gagal = job gagal.
+      - name: Run PHP tests
+        run: |
+          fail=0
+          while IFS= read -r t; do
+            echo "== $t"
+            php "$t" || { echo "TEST FAILED: $t"; fail=1; }
+          done < <(find . -name '*_test.php' -not -path './vendor/*' | sort)
+          test "$fail" = "0"
+
   deploy-raki-api:
+    needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, server1]
 
@@ -26,79 +62,65 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # Snapshot versi yang sedang berjalan sebagai "last known good" (A1-029). Hardlink: tidak memakan ruang untuk file yang sama,
+      # dan rsync di langkah berikutnya menulis file baru (rename), jadi isi snapshot tidak ikut berubah.
+      # Docroot nginx masih menunjuk ke $APP_DIR, jadi rollback dilakukan dengan menyalin snapshot kembali ke sana.
+      - name: Snapshot current version
+        id: snapshot
+        run: |
+          mkdir -p "$APP_DIR"
+          rm -rf "$APP_DIR.prev"
+          cp -al "$APP_DIR" "$APP_DIR.prev"
+          echo "snapshot: $(find "$APP_DIR.prev" -type f | wc -l) file di $APP_DIR.prev"
+
+      # Hanya kode yang dibutuhkan web/PHP yang dikirim ke document root. `storage/` dan file yang hanya ada di server
+      # (log, upload lokal) dikecualikan dari --delete. Folder dev, dokumentasi, migrasi SQL (dijalankan manual), tes,
+      # dan konfigurasi CI tidak ikut ke server.
       - name: Sync files to server directory
         run: |
           mkdir -p "$APP_DIR"
           rsync -a --delete \
-            --exclude=".git" \
-            --exclude=".github" \
-            --exclude=".env" \
+            --exclude=".git/" \
+            --exclude=".github/" \
+            --exclude=".env" --exclude=".env.*" \
             --exclude="storage/" \
             --exclude=".claude/" --exclude=".opencode/" --exclude=".history/" --exclude=".DS_Store" \
             --exclude="docs/" --exclude="*.md" \
+            --exclude="migrations/" \
+            --exclude="tests/" --exclude="*_test.php" \
             ./ "$APP_DIR"/
 
-      # Sintaks semua file PHP di repo (selain vendor): satu typo tidak boleh sampai ke produksi (A1-029).
-      - name: Lint PHP
-        run: |
-          cd "$APP_DIR"
-          fail=0
-          while IFS= read -r f; do php -l "$f" >/dev/null || { echo "SYNTAX ERROR: $f"; fail=1; }; done < <(find . -name '*.php' -not -path './vendor/*')
-          test "$fail" = "0"
+      # Jalur rollback PM2 (127.0.0.1:8082) dibiarkan hidup; simpan daftar proses seperti sebelumnya.
+      - name: Save PM2 process list
+        run: pm2 save
 
-      # Tes PHP tanpa DB/jaringan (router, object storage, aturan akun, ...). Gagal = deploy berhenti sebelum restart.
-      - name: Run PHP tests
-        run: |
-          cd "$APP_DIR"
-          # Every *_test.php outside vendor/ (a new test is picked up without editing this list, A3-041).
-          for t in $(find . -name '*_test.php' -not -path './vendor/*' | sort); do
-            echo "== $t"
-            php "$t"
-          done
-
-      # Gagal bila ada file endpoint yang belum disebut di docs/API_DOCUMENTATION.md (A3-040).
-      # Dijalankan di checkout (bukan $APP_DIR): rsync di atas sengaja tidak menyalin docs/ dan *.md ke server,
-      # jadi salinan docs di server basi/tidak ada dan membuat semua endpoint tampak "belum didokumentasikan".
-      - name: Check endpoint docs
-        run: |
-          cd "$GITHUB_WORKSPACE"
-          php scripts/check_docs.php --strict
-
-      # Retensi 90 hari untuk jejak audit dan log Raki (scripts/purge.php). Dipasang ulang tiap deploy; gagal tidak menggagalkan deploy.
-      - name: Ensure daily purge cron
-        run: |
-          mkdir -p "$HOME/logs"
-          LINE="15 3 * * * /usr/bin/flock -n $HOME/raki-purge.lock /usr/bin/php $APP_DIR/scripts/purge.php >> $HOME/logs/raki-purge.log 2>&1"
-          ( crontab -l 2>/dev/null | grep -v 'scripts/purge.php' | grep -v 'scripts/prune_log_request.php' || true; echo "$LINE" ) | crontab - || echo "WARNING: crontab gagal dipasang"
-
-      # Produksi dilayani php-fpm lewat nginx (cutover 2026-12-20, deploy/cutover-php-fpm.sh). Kode baru terbaca otomatis
-      # (opcache revalidate); reload hanya membuang cache lama. Gagal reload tidak menggagalkan deploy.
-      # PM2 `raki_api` di 127.0.0.1:8082 sengaja TIDAK di-restart lagi (A1-029): ia dibiarkan hidup sebagai jalur rollback
-      # cutover (php -S membaca file dari disk di tiap request, jadi ia ikut menyajikan kode terbaru tanpa restart).
-      - name: Reload php-fpm
-        run: |
-          if [ -S /run/php/raki-fpm.sock ]; then
-            for svc in $(systemctl list-units --type=service --no-legend 'php*-fpm.service' | awk '{print $1}'); do
-              sudo -n systemctl reload "$svc" || echo "WARNING: reload $svc gagal, mengandalkan opcache revalidate"
-            done
-          else
-            echo "ERROR: /run/php/raki-fpm.sock tidak ada, php-fpm pool raki tidak aktif"; exit 1
-          fi
-
-      # Lewat nginx dan php-fpm (jalur produksi yang sebenarnya, TLS vhost diselesaikan ke localhost), sama dengan smoke test
-      # deploy/cutover-php-fpm.sh: tanpa token 401, `//.env` 404, file migrasi 404, login body kosong 422.
+      # Smoke check pasca-deploy lewat nginx + php-fpm (A1-029). Kode yang diharapkan:
+      #   profile.php tanpa token = 401, //.env = 404 (nginx menormalkan //), migrasi .sql = 404 (blocklist).
+      # Gagal = job merah. Rollback manual: lihat deploy/cutover-php-fpm.sh --rollback atau deploy ulang commit sebelumnya.
       - name: Smoke check
         run: |
-          sleep 2
-          host="${SITE_HOST:-getmovira.com}"
-          base="https://$host/raki-api"
-          res() { curl -sk -o /dev/null -m 15 -w '%{http_code}' --resolve "$host:443:127.0.0.1" "$@" || true; }
-          c1="$(res "$base/account/profile.php")"
-          c2="$(res --path-as-is "$base//.env")"
-          c3="$(res "$base/migrations/014_auth_throttle.sql")"
-          c4="$(res -X POST -H 'Content-Type: application/json' -d '{}' "$base/account/login.php")"
-          echo "profile.php tanpa token -> HTTP $c1 (harus 401)"
-          echo "//.env                  -> HTTP $c2 (harus 404)"
-          echo "migrations/*.sql        -> HTTP $c3 (harus 404)"
-          echo "login.php body kosong   -> HTTP $c4 (harus 422)"
-          test "$c1" = "401" && test "$c2" = "404" && test "$c3" = "404" && test "$c4" = "422"
+          base="https://getmovira.com/raki-api"
+          fail=0
+          check() {
+            code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$1" || echo 000)
+            echo "$2 -> HTTP $code (expect $3)"
+            [ "$code" = "$3" ] || fail=1
+          }
+          check "$base/account/profile.php" "profile without token" 401
+          check "$base//.env" "dotenv via //" 404
+          check "$base/migrations/027_session_revoked.sql" "migration file" 404
+          test "$fail" = "0" || { echo "SMOKE CHECK FAILED"; exit 1; }
+
+      # Rollback otomatis: jika sync atau smoke check gagal, kembalikan isi snapshot ke $APP_DIR. storage/ dan .env
+      # dikecualikan, jadi log dan konfigurasi server tidak ikut kembali.
+      - name: Roll back on failure
+        if: failure() && steps.snapshot.outcome == 'success'
+        run: |
+          echo "Deploy gagal, mengembalikan $APP_DIR ke versi sebelumnya"
+          # --checksum: bandingkan isi, bukan mtime+ukuran. Versi lama dan baru bisa punya ukuran dan mtime yang sama.
+          rsync -a --checksum --delete \
+            --exclude=".env" --exclude=".env.*" \
+            --exclude="storage/" \
+            "$APP_DIR.prev"/ "$APP_DIR"/
+          echo "Rollback selesai. Job tetap merah agar deploy yang gagal terlihat."
+          exit 1

@@ -9,8 +9,10 @@
 > ```json
 > { "success": true,  "message": "…", "data": …, "meta": { "pagination": { … } } | null   // list endpoints; data.pagination is still sent too (deprecated), "error": null }
 > { "success": false, "message": "…", "data": null, "meta": null,
->   "error": { "code": "ERR_…", "message": "…", "http_status": 4xx, "details": { … }, "request_id": "…" } }
+>   "error": { "code": "ERR_…", "message": "…", "http_status": 4xx, "details": { … }, "field": "…" | null, "request_id": "…" } }
 > ```
+>
+> **`error.field` (D2-031):** the request field a validation or conflict error is about (`"username"`, `"phone_number"`, `"email"`, `"first_name"`, `"language"`, `"current_password"`, `"phone_otp"`, `"new_password"`, `"company_code"`, ...), or `null`. Clients show the message under that input instead of matching the Indonesian text. `error.code` and `error.message` are unchanged; the specific reason, where there is one, is in `details.reason` (for example `taken`, `wrong_password`, `too_soon`).
 >
 > Seluruh contoh respons di dokumen ini memakai envelope tersebut, termasuk skrip cron `notification/*` (mode HTTP; mode CLI hanya mencetak log teks). Daftar kode di `core/ErrorCode.php`.
 > Daftar kode error ada di `core/ErrorCode.php`; `request_id` sama dengan header `X-Request-ID` dan baris `movira_core.log_request`.
@@ -477,6 +479,39 @@ Failures: `422` wrong, expired or already used code (the same message for all); 
 ```
 
 `phone_otp_required`, `masked_phone`, `otp_expires_in` and `resend_in` appear only while a phone change waits for its code. `token` and `expires_in` appear only after a username change.
+
+---
+
+### DELETE /account/delete-account.php (D2-029)
+
+Deletes an account from inside the app (store requirement). JSON body:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `username` | no | Account to delete. Empty or the caller's own username = self-deletion. |
+| `current_password` | self-deletion only | The caller's current password (`422` if missing, `403` with `field: "current_password"` if wrong). |
+
+Rules:
+- **Owner / Mitra** delete a **driver (Abang) or employee (Outlet)** of an outlet they manage (no password). Other outlets: `403`.
+- **Owner / Mitra** delete **their own** account with `current_password`.
+- **Driver or employee** cannot delete anything in the app, themselves included: `403` "Akun driver atau karyawan tidak bisa dihapus dari dalam app...".
+- Owner or Mitra accounts of other people: `403`. Unknown username: `404`.
+
+Effect: `account_status = 'disabled'`, all sessions revoked, name replaced by a placeholder, email / phone numbers / password removed. The username row stays so transaction history still resolves. Repeating the call gives the same answer.
+
+`200` → `{ "data": { "username": "…", "self": false, "deleted": true } }`
+
+---
+
+### Password change (D2-029, ganti password)
+
+There is no separate "change password" endpoint. A signed-in user, or anyone else, uses the forgot-password flow, which only sends a code to a number that matches an active account and answers the same way whether or not it does (non-enumerating):
+
+1. `POST /account/forgot_password.php` with `phone_number` (or `username`) → code sent by WhatsApp.
+2. `PUT /account/forgot_password.php` with the same identifier and `otp` → `reset_token`.
+3. `PATCH /account/forgot_password.php` with `reset_token` and `new_password` (8–72 bytes, not the shared default, not the old password).
+
+Step 3 revokes every existing session of that user (A1-005), so the app must send the user back to login.
 
 ---
 
@@ -1148,15 +1183,15 @@ Used by the POS when the device loses internet (raki-dashboard `docs/pos-offline
 
 ### GET /pos/menu-snapshot.php
 
-The data the device keeps while offline. Query: `company_id` (optional, defaults to the token's outlet; other outlets only with access).
+The menu source of both POS screens, online and offline (the device keeps the last copy). Query: `company_id` (optional, defaults to the token's outlet; other outlets only with access).
 
 **Response 200 (`data`):**
 
 | Field | Meaning |
 |-------|---------|
-| `version` | sha1 of the snapshot. Changes when any price, rule, or availability changes. The device compares it before a sale |
-| `menus` | Active, unarchived menus with `price`, category, `sell_outlet`, `sell_abang`, `sugar_ice` |
-| `packages` | Active, unarchived packages with `package_price`, sales channel, availability fields, and `menu_ids` (the components) |
+| `version` | sha1 of the snapshot. Changes when any price, rule, or availability changes. The device redraws the menu when it changes |
+| `menus` | Active, unarchived menus, in the order of `GET /menu/menu.php`, with `price`, category, `sell_outlet`, `sell_abang`, `sugar_ice` |
+| `packages` | Active, unarchived packages whose menus are all on sale, newest first, with `package_price`, sales channel, availability fields, and `menu_ids` (the components). The selling days/hours are NOT applied: the device checks them against its clock |
 | `promos` | Active promos for the company, with their rules as the promo engine reads them (see [Promo](#promo)) |
 | `vouchers` | Active, unexpired vouchers for the company: `voucher_code` (plain code) or `unique_codes_left` (how many unused codes of a batch remain; the codes are not sent), `discount_*`, `min_transaction`, `usage_type`, `max_total_usage`, `used_count`, `channels`, `company_ids`, `scope` |
 | `generated_at` | Jakarta time the snapshot was made |
@@ -1186,7 +1221,9 @@ Sends the saved offline sales in one request. Maximum 50 per request.
 }
 ```
 
-Each transaction takes the same fields as [POST /transaction/index.php](#post-transactionindexphp). `occurred_at` is required here. Each sale is saved on its own, so one rejected sale does not stop the others.
+Top-level `sent_at` (ISO 8601, optional) is the device clock at the moment of sending; the server compares it with its own.
+
+Each transaction takes the same fields as [POST /transaction/index.php](#post-transactionindexphp), including `member_user_id` for the stamp (A2-031). `occurred_at` is required here. Each sale is saved on its own, so one rejected sale does not stop the others.
 
 **Response 200 (`data`):**
 
@@ -1203,6 +1240,7 @@ Each transaction takes the same fields as [POST /transaction/index.php](#post-tr
 
 - `created`: saved now. `sync_diff_amount` is set when the device total differed from the server total.
 - `stock_overrun`: `true` when this sale took a menu past its work session's stock (`work_session_stock.qty_start`), counting the session's sales up to this sale's `transaction_date`. The sale is still saved and never refused for stock. The flag is stored on the transaction (`transaction.stock_overrun`, migration `011_pos_stock_overrun.sql`) for reconciliation. Menus with no session stock row are not checked. `summary.stock_overrun` counts the created sales with the flag.
+- `clock_flags` (on `created` only): `device_clock` when `sent_at` differs from the server clock by more than 5 minutes, `late_sync` when `occurred_at` is more than 24 h before the sync. The sale is saved as sent; each flagged sale is written to `app_audit_log` (action `pos.clock_flag`, kept 90 days).
 - `duplicate`: this `client_transaction_id` was saved before. Nothing new was recorded. `stock_overrun` is the saved value.
 - `rejected`: a validation error (422 rules), with `reason`. The device should keep the sale for review.
 - `error`: the server failed on this sale. Safe to retry with the same `client_transaction_id`.
@@ -1250,6 +1288,12 @@ Retrieve the static QRIS code for a company.
 
 Create a sale transaction. Supports single menus or packages. The sum of all `payments[].amount` **must equal** the computed total of all items.
 
+**Member stamp (A2-031 / B8):** send `member_user_id` (the member id of the scanned card) to earn 1 stamp = 1 point for the paid sale. 10 points buy any reward with `point_cost = 10` (see `POST /reward/redeem.php`). An unknown member on an online sale is refused with 422 `reason: member_not_found`. Voiding, refunding or deleting the sale takes its stamp back. Points never expire.
+
+**Prices (D2-033):** online items are priced by the server from the catalog. A `unit_price` that differs from the current menu/package price is refused with 409 `reason: price_changed`. Client totals are checked against the server total.
+
+**Backdated sales (D2-033):** an Owner/Mitra sale whose `transaction_date` is before today (or an edit that moves the sale to an earlier day) must send `reason` (min 3 characters). It is written to the audit log.
+
 **Auth:** Bearer Token
 
 **Request Body:**
@@ -1277,7 +1321,7 @@ Create a sale transaction. Supports single menus or packages. The sum of all `pa
 | `transaction_date` | datetime | No | Defaults to current Jakarta datetime. Only the date part is stored |
 | `apply_promo` | bool | No | Opt in to the server-side [promo](#promo) discount. See below |
 | `client_transaction_id` | string (UUID) | No | Offline queue only. The device's id for this sale. A repeat with a saved id returns that sale with **200** and `"duplicate": true` instead of recording it again. Stored per company (unique) |
-| `occurred_at` | string (ISO 8601) | No | Offline queue only. When the sale happened on the device. Becomes `transaction_date` (the day) and `created_at` (the time of day). The moment it reached the server is `synced_at`. Rejected with 422 if more than 5 min in the future or older than 24 h (`OFFLINE_SYNC_MAX_AGE_HOURS`, to be confirmed). Sets `synced_at` |
+| `occurred_at` | string (ISO 8601) | No | Offline queue only. When the sale happened on the device. Becomes `transaction_date` (the day) and `created_at` (the time of day). The moment it reached the server is `synced_at`. Rejected with 422 if more than 5 min in the future or older than 72 h (`OFFLINE_SYNC_MAX_AGE_HOURS`). Sets `synced_at` |
 | `latitude`, `longitude` | number | No | Driver GPS, sent together or not at all. Stored on the sale. The native app sends it; the web does not |
 
 **Offline sync (`occurred_at`):** the server recomputes the total from its own prices and always applies promo/voucher rules (`apply_promo` is ignored for these requests). If the payments add up to what the device computed but not to the server total, the sale is still saved and `sync_diff_amount` holds `paid − server total`. Without `occurred_at`, a mismatch is still a 422.
@@ -1473,7 +1517,7 @@ The POS "Riwayat Transaksi" modal: filtered, paginated sales with their lines, p
 
 ### DELETE /transaction/index.php
 
-Delete a transaction and all its line items.
+Delete a transaction and all its line items. The `reason` query parameter is required (min 3 characters, 422 otherwise) and is written to the audit trail (D2-033). The sale's stamp is taken back (A2-031).
 
 **Auth:** Bearer Token
 
@@ -1510,7 +1554,7 @@ Cancels a sale without deleting it (A2-029). The row gets `status = "voided"`, w
 **Errors:** 422 reason missing or too short · 404 not found · 403 outlet not accessible · 409 with `data.reason`:
 `day_closed` (that day's setoran is finished: reopen it, or make a refund), `has_refund`, `already_voided`.
 
-An edit (`PUT /transaction/index.php`) of a voided or refunded sale is refused with 409 (`voided` / `has_refund`). Points are not touched yet (B8).
+An edit (`PUT /transaction/index.php`) of a voided or refunded sale is refused with 409 (`voided` / `has_refund`). Its stamp (point) is not touched: a void takes it back.
 
 ---
 
@@ -1851,7 +1895,7 @@ Get the authenticated member's redemption history.
 
 ### POST /reward/redeem.php
 
-Redeem a reward using member points.
+Redeem a reward using member points. The redemption consumes exactly the reward's `point_cost` (10 for a free drink). A rejected or expired redemption gives the points back. Points have no expiry date.
 
 **Auth:** Bearer Token
 
@@ -2661,6 +2705,8 @@ Get supply orders, optionally filtered.
 
 Create a new supply order. Triggers a WhatsApp notification to the receiving company's PIC.
 
+`items[].qty` is a number or a decimal string `"2.5"`, > 0, at most 3 decimals (D2-025). Whole-unit bahan (pcs, buah, botol, pack, dus, sachet, lembar, gelas, cup, porsi) take whole numbers only. Response quantities are numbers.
+
 **Auth:** Bearer Token
 
 **Request Body:**
@@ -2977,8 +3023,8 @@ Referensi ringkas untuk endpoint yang belum punya bagian sendiri di atas. Semua 
 
 | Endpoint | Auth | Fungsi |
 |---|---|---|
-| `GET /supply/stock.php?company_id` | Pusat atau staf outlet itu | `{ last_count_at, items: [{ ingredient_id, counted_qty, received_since }] }`; `received_since` = qty order supply selesai setelah hitung terakhir. |
-| `POST /supply/stock.php` | Pusat atau staf outlet itu | `{ company_id, items: [{ ingredient_id, qty }] }`: menyimpan hitungan stok yang menjadi titik awal baru. |
+| `GET /supply/stock.php?company_id` | Pusat atau staf outlet itu | `{ last_count_at, items: [{ ingredient_id, counted_qty, received_since }] }`; `received_since` = qty order supply selesai setelah hitung terakhir. Qty berupa angka dengan maks 3 desimal (D2-025). |
+| `POST /supply/stock.php` | Pusat atau staf outlet itu | `{ company_id, items: [{ ingredient_id, qty }] }`: menyimpan hitungan stok yang menjadi titik awal baru. `qty` boleh angka atau string desimal dengan titik, maks 3 desimal, tidak negatif (mis. `"2.5"` kg). Bahan satuan utuh (pcs, buah, botol, pack, dus, sachet, lembar, gelas, cup, porsi) hanya menerima bilangan bulat. |
 
 ### Settings
 

@@ -249,12 +249,14 @@ function getAllTransaction($conn, $schema, $company_id = null, $username = null,
 
 function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $reason = null){
     $trx = loadEditableTransaction($conn, $schema, $transaction_id, $decoded);
+    // D2-033: a deleted sale leaves the reports for good, so the reason is required and kept in the audit trail.
+    $reason = transactionRequireReason($reason);
 
     $conn->begin_transaction();
 
     try {
         // The audit row is part of the same DB transaction: no audit trail, no delete.
-        writeTransactionAudit($conn, $schema, $trx, 'delete', $decoded, is_string($reason) ? $reason : null, transactionSnapshot($conn, $schema, (string)$transaction_id));
+        writeTransactionAudit($conn, $schema, $trx, 'delete', $decoded, $reason, transactionSnapshot($conn, $schema, (string)$transaction_id));
 
         // A voucher code used by this sale becomes usable again.
         $stmt = $conn->prepare("UPDATE {$schema}.voucher_code SET used_at = NULL, used_by = NULL, transaction_id = NULL WHERE transaction_id = ?");
@@ -274,6 +276,8 @@ function deleteTransaction ($conn, $schema, $transaction_id, object $decoded, $r
 
         $conn->commit();
         setoranReopen($conn, $schema, $trx['company_id'], $trx['transaction_date']);
+        auditLog($conn, $decoded, 'transaction.delete', 'transaction', (string)$transaction_id,
+            ['status' => $trx['status'] ?? null, 'total_amount' => (int)$trx['total_amount'], 'transaction_date' => $trx['transaction_date']], null, $reason);
         jsonResponse(200, 'Transaction deleted successfully');
     } catch (Throwable $e) {
         $conn->rollback();

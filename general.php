@@ -27,7 +27,7 @@ ini_set('zend.exception_ignore_args', '1');
 set_exception_handler(function (Throwable $e): void {
     if ($e instanceof ApiException) {
         RequestLogger::setOutcome($e->httpStatus, $e->errCode, $e->getMessage());
-        Response::error($e->errCode, $e->getMessage(), $e->httpStatus, $e->details);
+        Response::error($e->errCode, $e->getMessage(), $e->httpStatus, $e->details, $e->field);
     }
 
     RequestLogger::setException($e);
@@ -178,7 +178,14 @@ function jsonResponse($code, $message, $data = []): never
         default       => 'ERR_COMMON_005',
     };
 
-    Response::error($errorCode, (string)$message, $code, is_array($data) ? $data : []);
+    // D2-031: `field` names the request field the error is about. It travels in error.field, not in details.
+    $details = is_array($data) ? $data : [];
+    $field = null;
+    if (array_key_exists('field', $details)) {
+        $field = is_string($details['field']) && $details['field'] !== '' ? $details['field'] : null;
+        unset($details['field']);
+    }
+    Response::error($errorCode, (string)$message, $code, $details, $field);
 }
 
 function getUserIP() {

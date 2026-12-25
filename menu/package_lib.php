@@ -154,9 +154,13 @@ function packageReferencedMenuIds(array $packages): array {
  * $menuOk: menu_id => may be sold.
  */
 function packageApplyTillRules(array $packages, array $menuOk, DateTimeInterface $now): array {
+    return packageApplyMenuRules(array_values(array_filter($packages, fn($p) => packageInWindow($p, $now))), $menuOk);
+}
+
+/** The menu half of the till rules, without the clock: for the offline snapshot, where the device checks the window itself. */
+function packageApplyMenuRules(array $packages, array $menuOk): array {
     $out = [];
     foreach ($packages as $p) {
-        if (!packageInWindow($p, $now)) continue;
         if ($p['items'] === null) {
             // Legacy package: only its plain menus.
             foreach ($p['menus'] as $m) if (empty($menuOk[$m['menu_id']])) continue 2;

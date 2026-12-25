@@ -5,6 +5,7 @@ require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../log.php';
 require_once __DIR__ . '/account_rules.php';
+require_once __DIR__ . '/turnstile.php';
 
 // Company id for a company code: the id, false when the code is inactive, or null when no active
 // company has it. A code that was replaced no longer exists, so it reads as "not found".
@@ -57,6 +58,8 @@ function register($conn, array $input){
     // A1-004: public endpoint that creates company/user rows (and lets people guess company codes): cap per IP.
     RateLimiter::enforce(RateLimiter::hit(RateLimiter::key('register_ip', getUserIP()), 10, 3600));
 
+    turnstileRequire($input);
+
     $validated = accountValidateRegistration($input);
     if (isset($validated['error'])) {
         logApiError($conn, [
@@ -68,7 +71,7 @@ function register($conn, array $input){
             'user_identifier' => is_string($input['username'] ?? null) ? $input['username'] : null,
             'company_id'      => null,
         ]);
-        jsonResponse(422, $validated['error']);
+        jsonResponse(422, $validated['error'], ['field' => $validated['field'] ?? null]);
     }
     $data = $validated['data'];
     $username = $data['username'];
@@ -109,7 +112,7 @@ function registerCreateAccount($conn, array $data, array $variants, string $appI
     $usernameTaken = $stmtUser->get_result()->num_rows > 0;
     $stmtUser->close();
     if ($usernameTaken) {
-        jsonResponse(409, 'Username sudah dipakai');
+        jsonResponse(409, 'Username sudah dipakai', ['field' => 'username', 'reason' => 'taken']);
     }
 
     // Phone numbers stay unique within RAKI: account/otp.php finds the user by phone_number,
@@ -120,7 +123,7 @@ function registerCreateAccount($conn, array $data, array $variants, string $appI
     $phoneTaken = $stmtPhone->get_result()->num_rows > 0;
     $stmtPhone->close();
     if ($phoneTaken) {
-        jsonResponse(409, 'Nomor HP sudah terdaftar');
+        jsonResponse(409, 'Nomor HP sudah terdaftar', ['field' => 'phone_number', 'reason' => 'taken']);
     }
 
     // Driver (Abang): the company code picks the outlet. The account keeps that company while it
@@ -130,7 +133,7 @@ function registerCreateAccount($conn, array $data, array $variants, string $appI
     if ($data['account_type'] === ACCOUNT_TYPE_ABANG) {
         $companyId = accountFindCompanyByCode($conn, $appId, $data['company_code']);
         if ($companyId === null || $companyId === false) {
-            jsonResponse(422, 'Kode perusahaan tidak valid atau sudah tidak aktif. Minta kode terbaru ke owner outlet kamu.');
+            jsonResponse(422, 'Kode perusahaan tidak valid atau sudah tidak aktif. Minta kode terbaru ke owner outlet kamu.', ['field' => 'company_code']);
         }
     }
 
@@ -156,7 +159,7 @@ function registerCreateAccount($conn, array $data, array $variants, string $appI
         $conn->rollback();
         // Lost a race with a concurrent sign-up for the same username.
         if ($e instanceof mysqli_sql_exception && $e->getCode() === 1062) {
-            jsonResponse(409, 'Username sudah dipakai');
+            jsonResponse(409, 'Username sudah dipakai', ['field' => 'username', 'reason' => 'taken']);
         }
         throw $e;
     }

@@ -55,6 +55,10 @@ try {
         jsonResponse(422, 'transactions maksimal ' . POS_SYNC_MAX_BATCH . ' per permintaan');
     }
 
+    // D1-021: compared once, on arrival, so a slow batch does not look like a wrong device clock.
+    $receivedTs = time();
+    $sentAt = is_string($input['sent_at'] ?? null) ? $input['sent_at'] : null;
+
     $results = [];
     foreach ($batch as $trx) {
         $clientId = is_array($trx) && isset($trx['client_transaction_id']) ? (string)$trx['client_transaction_id'] : null;
@@ -79,7 +83,17 @@ try {
         } catch (TransactionReply $reply) {
             if ($reply->status === 201) {
                 $data = $reply->data;
+                $clock = txnOfflineClockCheck($sentAt, (string)$trx['occurred_at'], $receivedTs);
+                if ($clock['flags']) {
+                    auditLog($conn, $decoded, 'pos.clock_flag', 'transaction', $data['transaction_id'] ?? null, null, $clock + [
+                        'occurred_at' => (string)$trx['occurred_at'],
+                        'sent_at' => $sentAt,
+                        'received_at' => (new DateTimeImmutable("@$receivedTs"))->setTimezone(new DateTimeZone('Asia/Jakarta'))->format('c'),
+                        'company_id' => $data['company_id'] ?? null,
+                    ]);
+                }
                 $results[] = $row + [
+                    'clock_flags' => $clock['flags'],
                     'status' => 'created',
                     'transaction_id' => $data['transaction_id'] ?? null,
                     'queue_number' => $data['queue_number'] ?? null,

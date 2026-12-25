@@ -69,6 +69,56 @@ function supplyOrderTotal(array $items): float {
     return $total;
 }
 
+// D2-025: a bahan can be counted and ordered in fractions (kg, liter). Quantities are DECIMAL(12,3) in the database (migrations/031).
+const SUPPLY_QTY_DECIMALS = 3;
+// Units counted in whole pieces: a fraction is refused for them, so pcs-based bahan keep their integer behaviour.
+const SUPPLY_WHOLE_UOM_NAMES = ['pcs', 'pc', 'buah', 'biji', 'botol', 'pack', 'dus', 'sachet', 'lembar', 'gelas', 'cup', 'porsi'];
+
+/**
+ * Pure: a quantity from the client as a decimal string with at most 3 decimals ("2.5", "10", "0.125"), or null when invalid.
+ * Accepts a JSON number or a numeric string with a dot (no comma). Negative values are refused; zero only when $allowZero.
+ * $wholeOnly refuses any fraction. The string is kept as sent so it reaches the database exactly (no float drift).
+ */
+function supplyQtyNormalize($raw, bool $allowZero = false, bool $wholeOnly = false): ?string {
+    if (is_int($raw)) {
+        $s = (string)$raw;
+    } elseif (is_float($raw)) {
+        if (!is_finite($raw)) {
+            return null;
+        }
+        $s = rtrim(rtrim(sprintf('%.10F', $raw), '0'), '.');
+    } elseif (is_string($raw)) {
+        $s = trim($raw);
+    } else {
+        return null;
+    }
+    if (!preg_match('/^\d{1,9}(\.\d{1,' . SUPPLY_QTY_DECIMALS . '})?$/', $s)) {
+        return null;
+    }
+    if (!$allowZero && bccomp($s, '0', SUPPLY_QTY_DECIMALS) === 0) {
+        return null;
+    }
+    if ($wholeOnly && strpos($s, '.') !== false && rtrim(substr($s, strpos($s, '.') + 1), '0') !== '') {
+        return null;
+    }
+    return $s;
+}
+
+/** A stored quantity for the JSON response: a number with at most 3 decimals (the response shape stays a number). */
+function supplyQtyOut($stored): float {
+    return round((float)$stored, SUPPLY_QTY_DECIMALS);
+}
+
+/** Whether a bahan is counted in whole units, from its unit of measurement (SUPPLY_WHOLE_UOM_NAMES). */
+function supplyIngredientIsWhole(mysqli $conn, string $schema, string $ingredientId): bool {
+    $stmt = $conn->prepare("SELECT U.uom_name FROM {$schema}.ingredient I LEFT JOIN {$schema}.unit_of_measurement U ON U.uom_id = I.uom WHERE I.ingredient_id = ? LIMIT 1");
+    $stmt->bind_param('s', $ingredientId);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_row();
+    $stmt->close();
+    return $row !== null && $row[0] !== null && in_array(mb_strtolower(trim((string)$row[0])), SUPPLY_WHOLE_UOM_NAMES, true);
+}
+
 /**
  * The columns a status change writes: [SET clause, bind types, values]. Each status stamps its own time column; shipping data and the
  * reason are written only when given. 'pending' is never a target (supplyTransitionError refuses it).

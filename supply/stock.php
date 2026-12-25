@@ -4,12 +4,15 @@
 //   GET  ?company_id          -> { last_count_at, items: [{ ingredient_id, counted_qty, received_since }] }
 //        received_since = qty of the outlet's completed supply orders after the last count (all of them before the first count)
 //   POST { company_id, items: [{ ingredient_id, qty }] }   stores a count; it becomes the new starting point
+// qty may be a fraction for kg / liter bahan (max 3 decimals, D2-025); pcs-based bahan take whole numbers only.
+// Quantities are returned as numbers rounded to 3 decimals.
 // Pusat (Owner, any own outlet) and the outlet's own staff may count (H5).
 require_once '../connection/db.php';
 require_once '../vendor/autoload.php';
 require_once '../general.php';
 require_once '../config.php';
 require_once '../log.php';
+require_once __DIR__ . '/lib.php';
 
 $decoded = requireAuth();
 $conn = DB::conn();
@@ -32,7 +35,7 @@ try {
                 $stmt = $conn->prepare("SELECT ingredient_id, qty FROM {$schema}.supply_stock_count_item WHERE count_id = ?");
                 $stmt->bind_param('s', $last['count_id']);
                 $stmt->execute();
-                foreach ($stmt->get_result() as $r) $counted[$r['ingredient_id']] = (float)$r['qty'];
+                foreach ($stmt->get_result() as $r) $counted[$r['ingredient_id']] = supplyQtyOut($r['qty']);
                 $stmt->close();
             }
 
@@ -41,7 +44,7 @@ try {
                 WHERE O.from_company_id = ? AND O.status = 'completed' AND O.completed_at > ? GROUP BY D.ingredient_id");
             $stmt->bind_param('ss', $companyId, $since);
             $stmt->execute();
-            foreach ($stmt->get_result() as $r) $received[$r['ingredient_id']] = (float)$r['qty'];
+            foreach ($stmt->get_result() as $r) $received[$r['ingredient_id']] = supplyQtyOut($r['qty']);
             $stmt->close();
 
             // Average daily use over the last 7 days+ from consecutive counts: use = previous count + received between - next count.
@@ -74,7 +77,7 @@ try {
                     $used += max(0, $points[$i - 1]['qty'] + $recv - $points[$i]['qty']);
                 }
                 $days = max(1, (strtotime($points[count($points) - 1]['at']) - strtotime($points[0]['at'])) / 86400);
-                $avg[$ingId] = round($used / $days, 2);
+                $avg[$ingId] = round($used / $days, SUPPLY_QTY_DECIMALS);
             }
 
             $items = [];
@@ -93,10 +96,12 @@ try {
 
             $clean = [];
             foreach ($items as $i => $it) {
-                $id = trim((string)($it['ingredient_id'] ?? ''));
-                if ($id === '' || !isset($it['qty']) || !is_numeric($it['qty']) || $it['qty'] < 0) jsonResponse(422, "items[$i]: ingredient_id dan qty (>= 0) wajib diisi");
+                $id = is_array($it) ? trim((string)($it['ingredient_id'] ?? '')) : '';
+                $qty = is_array($it) ? supplyQtyNormalize($it['qty'] ?? null, true) : null;
+                if ($id === '' || $qty === null) jsonResponse(422, "items[$i]: ingredient_id dan qty (angka >= 0, maks 3 desimal) wajib diisi");
                 if (referenceCount($conn, "SELECT COUNT(*) FROM {$schema}.ingredient WHERE ingredient_id = ?", $id) === 0) jsonResponse(404, "items[$i]: bahan tidak ditemukan");
-                $clean[$id] = (float)$it['qty'];
+                if (supplyIngredientIsWhole($conn, $schema, $id) && supplyQtyNormalize($qty, true, true) === null) jsonResponse(422, "items[$i]: bahan ini dihitung per satuan utuh (tanpa pecahan)");
+                $clean[$id] = $qty;
             }
 
             $countId = 'cnt' . bin2hex(random_bytes(8));
@@ -109,7 +114,7 @@ try {
                 $stmt->close();
                 $stmt = $conn->prepare("INSERT INTO {$schema}.supply_stock_count_item (count_id, ingredient_id, qty) VALUES (?, ?, ?)");
                 foreach ($clean as $id => $qty) {
-                    $stmt->bind_param('ssd', $countId, $id, $qty);
+                    $stmt->bind_param('sss', $countId, $id, $qty); // string: the decimal goes to the DECIMAL column exactly
                     $stmt->execute();
                 }
                 $stmt->close();

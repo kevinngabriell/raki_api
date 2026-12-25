@@ -14,7 +14,7 @@ function resolveUserId($conn, $username) {
 function getUserPoints($conn, $schema, $user_id, $company_id) {
     $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) as balance
          FROM {$schema}.member_point_ledger
-         WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
+         WHERE user_id = ? AND company_id = ?");
     $stmt->bind_param('ss', $user_id, $company_id);
     $stmt->execute();
     $balance = (int)$stmt->get_result()->fetch_assoc()['balance'];
@@ -83,7 +83,7 @@ function addPoints($conn, $schema, $input, object $decoded) {
 
     // A deduction can never push the balance below zero.
     if ($points < 0) {
-        $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) AS balance FROM {$schema}.member_point_ledger WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
+        $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) AS balance FROM {$schema}.member_point_ledger WHERE user_id = ? AND company_id = ?");
         $stmt->bind_param('ss', $target_user_id, $company_id);
         $stmt->execute();
         $balanceNow = (int)$stmt->get_result()->fetch_assoc()['balance'];
@@ -111,7 +111,7 @@ function addPoints($conn, $schema, $input, object $decoded) {
 
     $stmt = $conn->prepare("SELECT COALESCE(SUM(points), 0) as balance
          FROM {$schema}.member_point_ledger
-         WHERE user_id = ? AND company_id = ? AND (expired_at IS NULL OR expired_at > NOW())");
+         WHERE user_id = ? AND company_id = ?");
     $stmt->bind_param('ss', $target_user_id, $company_id);
     $stmt->execute();
     $new_balance = (int)$stmt->get_result()->fetch_assoc()['balance'];

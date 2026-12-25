@@ -51,5 +51,18 @@ check('message has code, counts and date', str_contains($msg, '*Kode Order:* SO1
 check('message escapes names and notes', str_contains($msg, 'Outlet ∗A∗') && str_contains($msg, '"cepat ∗ya∗"'), true);
 check('no notes block without notes', str_contains(supplyNewOrderMessage('A', 'SO1', 'x', 1, 1, null), 'Catatan'), false);
 
+// D2-025: decimal quantities (max 3 decimals, no negatives), whole-only units refuse fractions.
+check('qty 2.5 kg accepted as string', supplyQtyNormalize('2.5'), '2.5');
+check('qty number 2.5 accepted', supplyQtyNormalize(2.5), '2.5');
+check('qty 0.125 accepted', supplyQtyNormalize('0.125'), '0.125');
+check('qty with 4 decimals refused', supplyQtyNormalize('1.2345'), null);
+check('qty with comma refused', supplyQtyNormalize('2,5'), null);
+check('qty zero refused unless allowed', supplyQtyNormalize('0'), null);
+check('qty zero allowed for counts', supplyQtyNormalize(0, true), '0');
+check('qty negative refused', supplyQtyNormalize('-1', true), null);
+check('whole-only refuses fraction', supplyQtyNormalize('3.5', false, true), null);
+check('whole-only accepts 3.0', supplyQtyNormalize('3.0', false, true), '3.0');
+check('out value rounds to 3 decimals', supplyQtyOut('2.5000'), 2.5);
+
 echo $failures ? "$failures of $checks checks FAILED\n" : "OK: $checks checks passed\n";
 exit($failures ? 1 : 0);

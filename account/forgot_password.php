@@ -183,7 +183,7 @@ function requestPasswordResetOTP($conn, array $input)
 /** The one answer for a wrong, unknown, expired or unusable code (B1): nothing says which of those it was. */
 function resetInvalidOtp(): never
 {
-    jsonResponse(422, 'Invalid OTP');
+    jsonResponse(422, 'Invalid OTP', ['field' => 'otp']);
 }
 
 function resetTooManyAttempts(): never
@@ -330,11 +330,11 @@ function resetPassword($conn, array $input)
     }
 
     if (($policy = authPasswordPolicyError($newPassword)) !== null) {
-        jsonResponse(422, $policy, ['reason' => strlen($newPassword) < AUTH_PASSWORD_MIN_BYTES ? 'too_short' : 'too_long']);
+        jsonResponse(422, $policy, ['field' => 'new_password', 'reason' => strlen($newPassword) < AUTH_PASSWORD_MIN_BYTES ? 'too_short' : 'too_long']);
     }
 
     if (accountIsBlockedPassword($newPassword)) {
-        jsonResponse(422, 'Password ini tidak boleh dipakai. Buat password lain.', ['reason' => 'blocked_password']);
+        jsonResponse(422, 'Password ini tidak boleh dipakai. Buat password lain.', ['field' => 'new_password', 'reason' => 'blocked_password']);
     }
 
     try {
@@ -374,7 +374,7 @@ function resetPassword($conn, array $input)
     }
 
     if (authPasswordCheck($conn, $newPassword, (string)$current['password']) !== 'fail') {
-        jsonResponse(409, 'Password baru tidak boleh sama dengan password lama.', ['reason' => 'same_as_old']);
+        jsonResponse(409, 'Password baru tidak boleh sama dengan password lama.', ['field' => 'new_password', 'reason' => 'same_as_old']);
     }
 
     $hashedPassword = authPasswordHash($newPassword);
