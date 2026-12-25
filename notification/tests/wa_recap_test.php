@@ -1,5 +1,6 @@
 <?php
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; } // tests run from the command line only (A3-041)
+define('RAKI_SKIP_ENV_VALIDATION', true); // pure checks, no database: CI has no .env
 // Run: php notification/tests/wa_recap_test.php
 require_once __DIR__ . '/../wa_recap_lib.php';
 $checks = 0; $failures = 0;

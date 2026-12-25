@@ -19,8 +19,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' && ($_SERVER['REQUEST_METHOD'] 
 }
 
 $key = (string)($_GET['key'] ?? '');
-// Hanya folder raki/ dan karakter aman. Tanpa ".." supaya tidak bisa keluar dari folder.
-if ($key === '' || strlen($key) > 300 || !preg_match('#^raki/[A-Za-z0-9][A-Za-z0-9/_.\-]*$#', $key) || str_contains($key, '..')) {
+// Hanya folder S3_KEY_PREFIX (default raki; dev memakai raki_dev) dan karakter aman. Tanpa ".." supaya tidak bisa keluar dari folder.
+$keyPrefix = trim((string)($_ENV['S3_KEY_PREFIX'] ?? ''), '/') ?: 'raki';
+if ($key === '' || strlen($key) > 300 || !preg_match('#^' . preg_quote($keyPrefix, '#') . '/[A-Za-z0-9][A-Za-z0-9/_.\-]*$#', $key) || str_contains($key, '..')) {
     mediaFail(404, 'Not Found');
 }
 

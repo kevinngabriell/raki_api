@@ -1,4 +1,6 @@
 <?php
+// Pure checks, no database: skip the env validation in config.php (CI has no .env).
+define('RAKI_SKIP_ENV_VALIDATION', true);
 chdir(__DIR__ . '/../..');
 $GLOBALS['TXN_BATCH'] = true;
 require 'transaction/create-transaction.php';
